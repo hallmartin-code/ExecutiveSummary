@@ -80,6 +80,10 @@ class CompanyProfile(_Section):
     industry: Fact = Field(default_factory=Fact.missing)
     website: Fact = Field(default_factory=Fact.missing)
     stage: Fact = Field(default_factory=Fact.missing)
+    contact_name: Fact = Field(default_factory=Fact.missing)
+    contact_role: Fact = Field(default_factory=Fact.missing)
+    contact_email: Fact = Field(default_factory=Fact.missing)
+    contact_phone: Fact = Field(default_factory=Fact.missing)
 
 
 class Problem(_Section):
@@ -233,6 +237,8 @@ class Fundraising(_Section):
     capital_raised_to_date: Fact = Field(default_factory=Fact.missing)
     committed: Fact = Field(default_factory=Fact.missing)
     lead_investor: Fact = Field(default_factory=Fact.missing)
+    exit_strategy: Fact = Field(default_factory=Fact.missing)
+    potential_acquirers: list[Fact] = Field(default_factory=list)
     runway: Fact = Field(default_factory=Fact.missing)
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ai import get_provider
-from .ai.base import AIProvider, NullProvider
+from .ai.base import AIProvider, AIStepError, NullProvider
 from .analysis.deck_analyzer import (
     analyze_deck,
     deck_debug_payload,
@@ -32,6 +32,7 @@ from .analysis.reference_analyzer import (
     load_template,
 )
 from .analysis.summary_generator import (
+    ALL_CONTENT_SECTIONS,
     ExecutiveSummary,
     QAResult,
     compose_deterministic,
@@ -80,12 +81,29 @@ class PipelineResult:
     notification_id: str | None = None
     elapsed_seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
+    #: Optional AI steps that failed. Shown with the result, not just in Diagnostics.
+    ai_warnings: list[str] = field(default_factory=list)
+    used_ai: bool = True
 
     @property
     def succeeded(self) -> bool:
-        return self.pdf_path is not None and (
-            self.validation is None or self.validation.passed
+        return (
+            self.pdf_path is not None
+            and (self.validation is None or self.validation.passed)
+            and (self.qa is None or self.qa.passed)
         )
+
+    @property
+    def outcome(self) -> str:
+        """The one verdict every screen, email and log line reports.
+
+        "Fail": do not use the page. "Review": usable, but a person should check it.
+        """
+        if not self.succeeded:
+            return "Fail"
+        if not self.used_ai or self.ai_warnings:
+            return "Review"
+        return "Pass"
 
 
 def _noop(_message: str, _fraction: float) -> None:
@@ -114,12 +132,14 @@ def generate_executive_summary(
         if config.ai_available else NullProvider()
     )
     if not getattr(provider, "available", False):
+        if config.use_ai:
+            raise AIStepError("No usable Anthropic API key is configured.")
         log.warning(
             "Running without an AI provider: extraction is heuristic and prose is "
             "assembled deterministically from extracted values."
         )
 
-    result = PipelineResult(company_name="Company")
+    result = PipelineResult(company_name="Company", used_ai=provider.available)
 
     # -- 1. Reference template --------------------------------------------
     report("Analyzing reference layout", 0.05)
@@ -199,10 +219,9 @@ def generate_executive_summary(
     summary = baseline
     if config.ai_available and getattr(provider, "available", False):
         drafted = compose_with_ai(investor_data, template, config, provider, ledger)
-        if drafted is not None:
-            summary = merge_summaries(baseline, drafted)
-        else:
-            result.warnings.append("AI drafting unavailable; composed deterministically.")
+        if drafted is None or not any(drafted.has_content(k) for k in ALL_CONTENT_SECTIONS):
+            raise AIStepError("Claude did not return a usable draft.")
+        summary = merge_summaries(baseline, drafted)
     else:
         result.warnings.append("Summary composed deterministically from extracted values.")
 
@@ -261,6 +280,9 @@ def generate_executive_summary(
                 summary, investor_data, ledger, NullProvider(), config, fallback=baseline
             )
     result.qa = qa
+
+    result.ai_warnings = list(getattr(provider, "step_warnings", []))
+    result.warnings.extend(result.ai_warnings)
 
     # -- 7. Render and validate, with retries -----------------------------
     report("Rendering PDF", 0.82)

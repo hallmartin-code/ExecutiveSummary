@@ -28,7 +28,7 @@ changes with it.
 | Property | Value |
 |---|---|
 | Page size | US Letter, portrait (612 × 792 pt) |
-| Margins | left 54, right 54, top 48, bottom 44 pt |
+| Margins | left 42, right 42, top 32, bottom 32 pt |
 | Body columns | 1 (full width) |
 | Page count | Exactly 1 (unless `--allow-multipage`) |
 
@@ -41,7 +41,7 @@ changes with it.
 │ [COMPANY NAME]  Company Overview & Executive Summary   title bar│
 │ ──────────────────────────────────────────────────────── rule   │
 ├──────────────────────┬─────────────────────────────────────────┤
-│ [COMPANY NAME]  16pt │ Corporate Summary                       │
+│ [COMPANY NAME]  17pt │ Corporate Summary                       │
 │ [tagline]        8pt │ Key Facts        (1. 2. 3. numbered)    │
 │ Stage:   …           │ Innovative Solution                     │
 │ Raise:   …           │                                         │
@@ -79,21 +79,21 @@ team, thesis.
 
 | Element | Font | Size | Colour |
 |---|---|---|---|
-| Title-bar company name | Helvetica-Bold | 14 pt | `#1F4E79` |
-| Title-bar document label | Helvetica | 9 pt | `#595959` |
-| Masthead company name | Helvetica-Bold | 16 pt | `#1F4E79` |
-| Tagline | Helvetica | 8 pt | `#595959` |
-| Sidebar label | Helvetica-Bold | 8 pt | `#1F4E79` |
-| Sidebar value | Helvetica | 8 pt | `#333333` |
-| Section heading | Helvetica-Bold | 10 pt, sentence case | `#1F4E79` |
-| Body copy | Helvetica | 9 pt, 1.22 line height | `#222222` |
-| Bullet / numbered item | Helvetica | 8.5 pt | `#222222` |
-| Bullet marker (en dash) | Helvetica | 8.5 pt | `#2E75B6` |
-| Table header | Helvetica-Bold | 7.5 pt on `#1F4E79` | `#FFFFFF` |
-| Table body | Helvetica | 7.5 pt | `#222222` |
-| Caption | Helvetica | 7.5 pt | `#595959` |
-| "Not stated" note | Helvetica | 7 pt | `#595959` |
-| Footer | Helvetica | 6.8 pt | `#595959` |
+| Title-bar company name | Carlito-Bold | 15 pt | `#1F4E79` |
+| Title-bar document label | Carlito | 9 pt | `#595959` |
+| Masthead company name | Carlito-Bold | 17 pt | `#1F4E79` |
+| Tagline | Carlito-Italic | 8 pt | `#595959` |
+| Sidebar label | Carlito-Bold | 8 pt | `#1F4E79` |
+| Sidebar value | Carlito | 8 pt | `#333333` |
+| Section heading | Carlito-Bold | 11 pt, sentence case | `#1F4E79` |
+| Body copy | Carlito | 9 pt, 1.14 line height | `#222222` |
+| Bullet / numbered item | Carlito | 8.5 pt | `#222222` |
+| Bullet marker (en dash) | Carlito | 8.5 pt | `#2E75B6` |
+| Table header | Carlito-Bold | 7.5 pt on `#1F4E79` | `#FFFFFF` |
+| Table body | Carlito | 7.5 pt | `#222222` |
+| Caption | Carlito-Italic | 7.5 pt | `#595959` |
+| "Not stated" note | Carlito | 7 pt | `#595959` |
+| Footer | Carlito | 6.8 pt | `#595959` |
 
 No text class renders below **8.5 pt** for body copy; bullets converge to that floor
 rather than dropping under it.
@@ -198,8 +198,8 @@ only; introduces no fact not already stated above.
 
 ## Content prioritisation
 
-When content exceeds one page, the engine shortens prose, then drops low-priority
-sections, then tightens spacing, then reduces type size (never below 8.5 pt).
+When content exceeds one page, the engine tightens spacing, sets type at the 8.5 pt floor,
+shortens prose and long lists, and only then drops low-priority sections.
 
 | Priority | Section |
 |---:|---|

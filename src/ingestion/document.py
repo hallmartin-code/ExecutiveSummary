@@ -66,6 +66,11 @@ class SlideContent(BaseModel):
             parts.append(self.vision_text)
         return "\n".join(p for p in parts if p)
 
+    @property
+    def is_picture_only(self) -> bool:
+        """The slide is an image: without the vision pass it says nothing."""
+        return self.image_count > 0 and self.native_text_chars < 80
+
     def native_only_text(self) -> str:
         """Text excluding the vision pass — used for confidence weighting."""
         parts = [self.title or "", self.content, *self.bullets, *self.chart_labels]
@@ -90,10 +95,10 @@ class DeckDocument(BaseModel):
             f"--- SLIDE {s.slide} ---\n{s.all_text()}" for s in self.slides
         )
 
-    def slides_needing_vision(self, budget: int = 12) -> list[SlideContent]:
-        """Pick the most visually dense slides, up to *budget*."""
+    def slides_needing_vision(self, budget: int = 60) -> list[SlideContent]:
+        """Pick up to *budget* slides: picture-only ones first, then the densest."""
         candidates = [s for s in self.slides if s.needs_visual_pass]
-        candidates.sort(key=lambda s: s.visual_density, reverse=True)
+        candidates.sort(key=lambda s: (not s.is_picture_only, -s.visual_density))
         chosen = candidates[:budget]
         return sorted(chosen, key=lambda s: s.slide)
 

@@ -8,9 +8,11 @@ both are validated against the evidence ledger before anything downstream sees t
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from ..ai.base import AIStepError
 from ..config import PipelineConfig
 from ..ingestion.document import DeckDocument, SlideContent
 from ..ingestion.slide_renderer import ocr_image, render_slides
@@ -30,6 +32,27 @@ log = get_logger("deck_analyzer")
 # ---------------------------------------------------------------------------
 # Vision pass
 # ---------------------------------------------------------------------------
+
+
+# Slides read at once. A long picture deck would take many minutes one at a time.
+VISION_WORKERS = 6
+
+
+def _check_pictures_were_read(deck: DeckDocument, provider: Any) -> None:
+    """Refuse to summarise a deck whose content is mostly pictures nobody read."""
+    unread = [s.slide for s in deck.slides if s.is_picture_only and not s.vision_text]
+    if not unread:
+        return
+    if len(unread) * 2 >= len(deck.slides):
+        raise AIStepError(
+            f"{len(unread)} of this deck's {len(deck.slides)} slides are pictures that "
+            "could not be read, so a summary would miss most of the deck. Try again."
+        )
+    warnings = getattr(provider, "step_warnings", None)
+    if warnings is not None:
+        warnings.append(
+            "Not read (picture slides): " + ", ".join(str(n) for n in unread) + "."
+        )
 
 
 def run_visual_pass(
@@ -64,20 +87,24 @@ def run_visual_pass(
         by_number = {s.slide: s for s in deck.slides}
         use_ai = config.ai_available and config.use_vision and getattr(provider, "available", False)
 
-        for image in images:
-            slide = by_number.get(image.slide)
-            if slide is None:
-                continue
+        def read(image: Any) -> dict[str, Any]:
+            try:
+                return provider.extract_slide(
+                    image.slide, image.to_base64(), by_number[image.slide].native_only_text()
+                )
+            except Exception as exc:
+                log.warning("Vision pass failed on slide %s: %s", image.slide, exc)
+                return {}
 
+        images = [image for image in images if image.slide in by_number]
+        results: list[dict[str, Any]] = [{} for _ in images]
+        if use_ai:
+            with ThreadPoolExecutor(max_workers=VISION_WORKERS) as pool:
+                results = list(pool.map(read, images))
+
+        for image, result in zip(images, results):
+            slide = by_number[image.slide]
             if use_ai:
-                try:
-                    result = provider.extract_slide(
-                        image.slide, image.to_base64(), slide.native_only_text()
-                    )
-                except Exception as exc:
-                    log.warning("Vision pass failed on slide %s: %s", image.slide, exc)
-                    result = {}
-
                 text_parts: list[str] = []
                 if result.get("text"):
                     text_parts.append(str(result["text"]))
@@ -141,6 +168,7 @@ _LIST_FIELDS = {
     ("intellectual_property", "patents"),
     ("go_to_market", "channels"),
     ("go_to_market", "distribution_partners"),
+    ("fundraising", "potential_acquirers"),
     ("use_of_funds", "line_items"),
     ("milestones", "upcoming"),
     ("milestones", "achieved"),
@@ -383,6 +411,14 @@ _GENERIC_DOMAINS = {
 }
 
 
+# Titles left over from a slide template, not a company.
+_PLACEHOLDER_NAME_RE = re.compile(
+    r"^\W*(?:(?:pitcher|company|startup|presenter|your|client)(?:'s)?\s+(?:company\s+)?name"
+    r"|untitled.*|presentation\s*\d*|powerpoint presentation|pitch deck|title|slide 1)\W*$",
+    re.IGNORECASE,
+)
+
+
 def _infer_company_name(deck: DeckDocument) -> tuple[str | None, int, float]:
     """Best-effort company name, preferring evidence over the title slide."""
     # 1. Non-generic email domain (contact slides are highly reliable).
@@ -400,13 +436,17 @@ def _infer_company_name(deck: DeckDocument) -> tuple[str | None, int, float]:
     # 3. Document metadata, minus any trailing descriptor.
     candidate = (deck.metadata.get("title") or "").strip()
     candidate = re.split(r"\s+[-–|]\s+|:\s+", candidate)[0].strip()
-    if 2 <= len(candidate) <= 45 and not candidate.lower().endswith((".pdf", ".pptx")):
+    if (
+        2 <= len(candidate) <= 45
+        and not candidate.lower().endswith((".pdf", ".pptx"))
+        and not _PLACEHOLDER_NAME_RE.match(candidate)
+    ):
         return candidate, 1, 0.55
 
     # 4. The title slide, as a last resort.
     if deck.slides and deck.slides[0].title:
         first = re.split(r"\s+[-–|]\s+|:\s+", deck.slides[0].title)[0].strip()
-        if 2 <= len(first) <= 45:
+        if 2 <= len(first) <= 45 and not _PLACEHOLDER_NAME_RE.match(first):
             return first, 1, 0.45
 
     return None, 1, 0.0
@@ -420,6 +460,33 @@ def _mk_fact(value: str, slides: list[int], confidence: float = 0.75) -> Fact:
         confidence=confidence,
         original_text=value.strip()[:300],
     )
+
+
+# A market size carries a scale ("$1.3B") or is written out in full
+# ("$1,300,000,000"). A bare "$4.25" beside a TAM label is a unit price.
+_MARKET_MONEY = (
+    r"\$\s?\d[\d,.]*\s?(?:[KMBT]\b|thousand\b|million\b|billion\b|trillion\b)"
+    r"|\$\s?\d{1,3}(?:,\d{3}){2,}"
+)
+
+
+def _find_market_size(text: str, label: str) -> str | None:
+    """Read the figure for a TAM/SAM/SOM label, or None if it is unclear."""
+    match = re.search(rf"\b{label}\b[^\n]{{0,60}}?({_MARKET_MONEY})", text, re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+
+    # Card layout: the figure sits alone on the line above its label.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for i in range(1, len(lines)):
+        if not re.match(rf"{label}\b", lines[i], re.IGNORECASE):
+            continue
+        figure = re.fullmatch(rf"({_MARKET_MONEY})(?:\s+[A-Za-z]+)?", lines[i - 1], re.IGNORECASE)
+        # "TAM / $1B / SAM": the figure belongs to the label above it, not below.
+        owned_above = i >= 2 and re.fullmatch(r"(?:tam|sam|som):?", lines[i - 2], re.IGNORECASE)
+        if figure and not owned_above:
+            return figure.group(1).strip()
+    return None
 
 
 def heuristic_structure(deck: DeckDocument, data: InvestorData) -> int:
@@ -479,11 +546,9 @@ def heuristic_structure(deck: DeckDocument, data: InvestorData) -> int:
         for label, field in (("tam", "tam"), ("sam", "sam"), ("som", "som")):
             if getattr(data.market, field).present:
                 continue
-            match = re.search(
-                rf"\b{label}\b[^\n]{{0,60}}?(\$\s?\d[\d,.]*\s?[KMB]?)", text, re.IGNORECASE
-            )
-            if match:
-                setattr(data.market, field, _mk_fact(match.group(1).strip(), [slide.slide], 0.8))
+            size = _find_market_size(text, label)
+            if size:
+                setattr(data.market, field, _mk_fact(size, [slide.slide], 0.8))
                 accepted += 1
 
     # Fundraising amount from "raising $X" phrasing anywhere in the deck.
@@ -556,6 +621,27 @@ def detect_missing_information(data: InvestorData) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _drop_unprinted_contact_details(data: InvestorData, deck_text: str) -> None:
+    """Keep an email or phone number only if the deck prints it.
+
+    The number check cannot catch an invented address, and a wrong one would send
+    investors to a stranger.
+    """
+    email = data.company.contact_email
+    if email.present and str(email.value).lower() not in deck_text.lower():
+        log.warning("Rejected a contact email that is not in the deck")
+        data.company.contact_email = Fact.missing()
+
+    phone = data.company.contact_phone
+    if phone.present:
+        digits = re.sub(r"\D", "", str(phone.value))
+        # Compare line by line, so digits from unrelated figures cannot join up.
+        lines = (re.sub(r"\D", "", line) for line in deck_text.splitlines())
+        if len(digits) < 7 or not any(digits in line for line in lines):
+            log.warning("Rejected a contact phone number that is not in the deck")
+            data.company.contact_phone = Fact.missing()
+
+
 def analyze_deck(
     deck: DeckDocument, config: PipelineConfig, provider: Any
 ) -> tuple[InvestorData, EvidenceLedger]:
@@ -580,13 +666,22 @@ def analyze_deck(
             structured = provider.structure_investor_data(payload)
             accepted = apply_ai_structure(data, structured, ledger, deck.slide_count)
             log.info("AI structuring accepted %d grounded facts", accepted)
+        except AIStepError:
+            raise
         except Exception as exc:
-            log.warning("AI structuring failed (%s); falling back to heuristics", exc)
+            log.exception("AI structuring failed")
+            raise AIStepError("Claude's reply could not be processed.") from exc
+        _check_pictures_were_read(deck, provider)
+        # No heuristic stand-in: that is how an unusable page once went out.
+        if not accepted:
+            raise AIStepError("Claude found no facts that could be matched to the deck.")
 
     if accepted < 8:
         if accepted:
             log.info("Supplementing sparse AI output with heuristic extraction")
         accepted += heuristic_structure(deck, data)
+
+    _drop_unprinted_contact_details(data, deck.full_text())
 
     if config.company_name_override:
         data.company.company_name = Fact(

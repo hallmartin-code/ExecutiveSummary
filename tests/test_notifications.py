@@ -57,7 +57,7 @@ def _result(tmp_path: Path, **overrides):
 
 
 def _config(**overrides):
-    base = dict(model="claude-sonnet-4-5-20250929", ai_available=True,
+    base = dict(model="claude-sonnet-5-5", ai_available=True,
                 send_notification=None)
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -183,10 +183,10 @@ class TestMessageContent:
         assert subject.startswith("[OK]")
         assert "Acme Devices" in subject
 
-    def test_subject_flags_a_run_needing_review(self, tmp_path: Path) -> None:
+    def test_subject_flags_a_failed_run(self, tmp_path: Path) -> None:
         result = _result(tmp_path, validation=SimpleNamespace(passed=False))
         subject, _, _ = build_summary(result, _config())
-        assert subject.startswith("[REVIEW]")
+        assert subject.startswith("[FAILED]")
 
     def test_body_reports_the_run(self, tmp_path: Path) -> None:
         _, html, text = build_summary(_result(tmp_path), _config())

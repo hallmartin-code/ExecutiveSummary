@@ -9,7 +9,7 @@ never below the configured legibility floor.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from reportlab.pdfbase import pdfmetrics
@@ -22,6 +22,7 @@ from ..analysis.summary_generator import (
     last_sentence_end,
 )
 from ..utils.logging import get_logger
+from .fonts import italic_of, usable
 
 log = get_logger("layout")
 
@@ -156,6 +157,56 @@ def split_lead_in(text: str) -> tuple[str | None, str]:
     return label, text[match.end():].strip()
 
 
+# "Name, MS — Role. Detail": the whole name and role are bold.
+_TEAM_LEAD_RE = re.compile(
+    r"^(.{3,60}?\s—\s(?:[^.]|\.(?=\S)){2,60}\.)\s+(?=\S)"
+)
+# "Acme is raising $2M to reach approval — detail": the claim before the dash is bold.
+_CLAIM_LEAD_RE = re.compile(r"^(.{12,150}?)\s+(—\s.+)$", re.DOTALL)
+# "… sentence. Business model: detail": a label that opens a later sentence.
+_INNER_LABEL_RE = re.compile(r"(?<=[.!?\])])\s+(?=[A-Z][^.:!?]{2,45}:\s)")
+# "[Note: …]" records a gap in the deck and is set apart from the claims.
+_NOTE_RE = re.compile(r"(\[Note:[^\]]*\]\.?)")
+
+
+def split_paragraphs(text: str, key: str) -> list[str]:
+    """Start a new paragraph at each labelled part of Products & Platform."""
+    if key != "products_platform":
+        return [text]
+    parts: list[str] = []
+    for part in _INNER_LABEL_RE.split(text):
+        if parts and split_lead_in(part)[0] is None:
+            parts[-1] += f" {part}"
+        else:
+            parts.append(part)
+    return parts
+
+
+def styled_runs(text: str, key: str) -> list[tuple[str, str]]:
+    """Split a sentence into ("bold" | "body" | "note", text) runs."""
+    runs: list[tuple[str, str]] = []
+    for chunk in _NOTE_RE.split(text):
+        if not chunk.strip():
+            continue
+        if chunk.startswith("[Note:"):
+            runs.append(("note", chunk.strip()))
+            continue
+        for sentence in _INNER_LABEL_RE.split(chunk.strip()):
+            pattern = {"management_team": _TEAM_LEAD_RE,
+                       "financing_opportunity": _CLAIM_LEAD_RE}.get(key)
+            label, rest = split_lead_in(sentence)
+            match = pattern.match(sentence) if pattern and not runs and label is None else None
+            if label is not None:
+                runs += [("bold", f"{label}:"), ("body", rest)]
+            elif match:
+                runs.append(("bold", match.group(1)))
+                runs.append(("body", match.group(2) if match.lastindex == 2
+                             else sentence[match.end():]))
+            else:
+                runs.append(("body", sentence))
+    return runs
+
+
 def wrap_rich(
     segments: list[RichSegment], size: float, max_width: float, tracking: float = 0.0
 ) -> list[list[RichSegment]]:
@@ -286,7 +337,10 @@ class LayoutEngine:
     """Composes an :class:`ExecutiveSummary` into a positioned :class:`Page`."""
 
     def __init__(self, template: TemplateSpec, min_body_pt: float = 8.5) -> None:
-        self.t = template
+        self.t = template.model_copy(deep=True)
+        typ = self.t.typography
+        self.italic = usable(italic_of(typ.body_font))
+        typ.body_font, typ.heading_font = usable(typ.body_font), usable(typ.heading_font)
         self.min_body_pt = min_body_pt
 
     # -- helpers ------------------------------------------------------------
@@ -322,7 +376,30 @@ class LayoutEngine:
         if clause_cut > len(out) * 0.5:
             return out[:clause_cut].rstrip(",;: ") + "."
 
-        return out.rstrip(",;:- ") + "."
+        # No clean break inside the budget: finish the first sentence rather than
+        # leave a fragment on an investor document.
+        for i in range(keep + 1, len(words)):
+            candidate = " ".join(words[:i])
+            if last_sentence_end(candidate) == len(candidate) - 1:
+                return candidate
+        return text
+
+    def _trim_items(self, block: SectionBlock, state: ScaleState) -> list[str]:
+        """Shorten a list by leaving off its last items, never by cutting one short.
+
+        The first two always stay, and people are never removed from the team.
+        """
+        items = block.bullets
+        if state.trim_ratio >= 0.80 or len(items) <= 2 or block.key == "management_team":
+            return items
+        budget = sum(len(i.split()) for i in items) * state.trim_ratio
+        kept, used = list(items[:2]), sum(len(i.split()) for i in items[:2])
+        for item in items[2:]:
+            used += len(item.split())
+            if used > budget:
+                break
+            kept.append(item)
+        return kept
 
     # -- header -------------------------------------------------------------
 
@@ -452,23 +529,23 @@ class LayoutEngine:
         if block.style == "table" and block.table is not None:
             size = max(5.8, typ.table_size * state.font_scale)
             row_h = size + 5.0 * state.spacing_scale
-            h += row_h * (1 + len(block.table.rows[: self.t.table.max_rows]))
+            h += 3.0 + row_h * (1 + len(block.table.rows[: self.t.table.max_rows]))
             if block.body:
                 caption_size = max(5.8, typ.caption_size * state.font_scale)
                 h += 2.0 * state.spacing_scale
                 h += len(
-                    wrap_text(block.body, typ.body_font, caption_size, col_width)
+                    wrap_text(block.body, self.italic, caption_size, col_width)
                 ) * caption_size * 1.2
         elif block.style in ("bullets", "numbered"):
             indent = sp.bullet_indent
-            for item in block.bullets:
-                segments = self._rich_for(item, state)
+            for item in self._trim_items(block, state):
+                segments = self._rich_for(item, block.key)
                 h += len(wrap_rich(segments, bullet_size, col_width - indent)) * bullet_leading
                 h += 1.2 * state.spacing_scale
         else:
             body = self._trim(block.body or "", state)
             h += len(
-                wrap_rich(self._rich_for(body, state), body_size, col_width)
+                wrap_rich(self._rich_for(body, block.key), body_size, col_width)
             ) * leading
 
         return h + sp.section_gap * state.spacing_scale
@@ -524,7 +601,13 @@ class LayoutEngine:
         top = y
 
         # -- sidebar --------------------------------------------------------
-        sy = y
+        # On a shaded panel the text is inset; without one it stays at the margin.
+        panel = self.t.masthead.sidebar_bg
+        panel_x, panel_w = left, side_w
+        pad = 9.0 if panel else 0.0
+        left += pad
+        side_w -= pad * 2
+        sy = y - pad * 0.6
         name_size = typ.masthead_name_size * state.font_scale
         name = summary.company_name
         while text_width(name, typ.heading_font, name_size) > side_w and name_size > 9:
@@ -534,9 +617,10 @@ class LayoutEngine:
 
         if summary.tagline:
             tag_size = max(6.5, typ.tagline_size * state.font_scale)
-            for line in wrap_text(summary.tagline, typ.body_font, tag_size, side_w)[:3]:
+            sy -= name_size * 0.22   # clear the name's descenders
+            for line in wrap_text(summary.tagline, self.italic, tag_size, side_w)[:3]:
                 sy -= tag_size * 1.2
-                page.lines.append(TextLine(line, typ.body_font, tag_size, col.muted, left, sy))
+                page.lines.append(TextLine(line, self.italic, tag_size, col.muted, left, sy))
 
         label_size = max(6.2, typ.sidebar_label_size * state.font_scale)
         value_size = max(6.2, typ.sidebar_value_size * state.font_scale)
@@ -551,7 +635,11 @@ class LayoutEngine:
 
             segments = [
                 RichSegment(f"{entry.label}:", typ.heading_font, col.heading),
-                RichSegment(entry.value, typ.body_font, col.sidebar_value),
+                RichSegment(
+                    entry.value,
+                    typ.heading_font if entry.key == "raise" else typ.body_font,
+                    col.sidebar_value,
+                ),
             ]
             sy = self._draw_rich(
                 page, segments, left, sy, side_w, value_size, value_size * 1.18
@@ -585,18 +673,29 @@ class LayoutEngine:
                 col.muted, left, sy,
             ))
             joined = "; ".join(summary.not_stated) + "."
-            for line in wrap_text(joined, typ.body_font, note_size, side_w)[:5]:
+            for line in wrap_text(joined, self.italic, note_size, side_w)[:5]:
                 sy -= note_size * 1.18
-                page.lines.append(TextLine(line, typ.body_font, note_size, col.muted, left, sy))
+                page.lines.append(TextLine(line, self.italic, note_size, col.muted, left, sy))
 
         # -- main column ----------------------------------------------------
         my = top
         blocks = [b for b in build_blocks(summary, self.t) if b.column == 2]
+        # The sidebar sets the height here, so shortening text that already fits
+        # beside it would only leave a gap.
+        full = replace(state, trim_ratio=1.0, drop_below_priority=0)
+        if sum(self._section_height(b, main_w, full) for b in blocks) <= top - (sy - pad):
+            state = full
         for block in blocks:
             if block.priority < state.drop_below_priority:
                 page.dropped_sections.append(block.key)
                 continue
             my = self._draw_section(page, block, main_x, my, main_w, state)
+
+        if panel:
+            # The narrative ends with a section gap; the panel should not include it.
+            bottom = min(sy - pad, my + sp.section_gap * state.spacing_scale)
+            page.rects.insert(0, FilledRect(panel_x, bottom, panel_w, top - bottom, panel))
+            return bottom - sp.section_gap * state.spacing_scale
 
         if self.t.masthead.divider:
             bottom = min(sy, my) - sp.paragraph_gap * state.spacing_scale
@@ -605,16 +704,15 @@ class LayoutEngine:
 
         return min(sy, my) - sp.section_gap * state.spacing_scale
 
-    def _rich_for(self, text: str, state: ScaleState) -> list[RichSegment]:
-        """Build styled runs for a sentence that may open with a bold lead-in."""
+    def _rich_for(self, text: str, key: str = "") -> list[RichSegment]:
+        """Build styled runs for text that may carry bold lead-ins or a note."""
         typ, col = self.t.typography, self.t.colors
-        label, rest = split_lead_in(text)
-        if label is None:
-            return [RichSegment(text, typ.body_font, col.text)]
-        return [
-            RichSegment(f"{label}:", typ.heading_font, col.text),
-            RichSegment(rest, typ.body_font, col.text),
-        ]
+        fonts = {
+            "bold": (typ.heading_font, col.text),
+            "body": (typ.body_font, col.text),
+            "note": (self.italic, col.muted),
+        }
+        return [RichSegment(run, *fonts[kind]) for kind, run in styled_runs(text, key)]
 
     def _draw_rich(
         self, page: Page, segments: list[RichSegment], x: float, y: float,
@@ -679,6 +777,8 @@ class LayoutEngine:
                     cell, font, size, col.text, tx, y + 4.0 * state.spacing_scale
                 ))
 
+            page.rules.append(RuleLine(x, y, x + width, tbl.grid, 0.5))
+
         return y
 
     def _draw_section(
@@ -705,22 +805,23 @@ class LayoutEngine:
             y -= sp.heading_gap * state.spacing_scale
 
         if block.style == "table" and block.table is not None:
+            y -= 3.0   # keep the header band clear of the heading's descenders
             y = self._draw_table(page, block.table, x, y, col_width, state)
             if block.body:
                 caption_size = max(5.8, typ.caption_size * state.font_scale)
                 y -= 2.0 * state.spacing_scale
-                for line in wrap_text(block.body, typ.body_font, caption_size, col_width):
+                for line in wrap_text(block.body, self.italic, caption_size, col_width):
                     y -= caption_size * 1.2
                     page.lines.append(
-                        TextLine(line, typ.body_font, caption_size, col.muted, x, y)
+                        TextLine(line, self.italic, caption_size, col.muted, x, y)
                     )
 
         elif block.style in ("bullets", "numbered"):
             indent = sp.bullet_indent
-            for index, item in enumerate(block.bullets, start=1):
+            for index, item in enumerate(self._trim_items(block, state), start=1):
                 marker = f"{index}." if block.style == "numbered" else "–"
                 marker_color = col.text if block.style == "numbered" else col.accent_secondary
-                segments = self._rich_for(item, state)
+                segments = self._rich_for(item, block.key)
                 lines = wrap_rich(segments, bullet_size, col_width - indent)
                 for i, line in enumerate(lines):
                     y -= bullet_leading
@@ -740,9 +841,12 @@ class LayoutEngine:
 
         else:
             body = self._trim(block.body or "", state)
-            y = self._draw_rich(
-                page, self._rich_for(body, state), x, y, col_width, body_size, leading
-            )
+            for i, part in enumerate(split_paragraphs(body, block.key)):
+                if i:
+                    y -= 2.0 * state.spacing_scale
+                y = self._draw_rich(
+                    page, self._rich_for(part, block.key), x, y, col_width, body_size, leading
+                )
 
         return y - sp.section_gap * state.spacing_scale
 
@@ -862,44 +966,39 @@ class LayoutEngine:
 
     # -- the fitting ladder -------------------------------------------------
 
-    def fit(self, summary: ExecutiveSummary, max_attempts: int = 8) -> Page:
+    def fit(self, summary: ExecutiveSummary, max_attempts: int = 10) -> Page:
         """Find the highest-quality composition that fits on one page.
 
-        Escalation order (Step 9): shorten prose, drop low-priority sections,
-        tighten spacing, and only then reduce type size.
+        Escalation order (Step 9): tighten spacing, set type at the legibility
+        floor, shorten text, and only then drop whole sections. The reference
+        page carries every section, so a dense page keeps them all if it can.
         """
         ladder: list[ScaleState] = [
             ScaleState(1.00, 1.00, 1.00, 0),    # ideal
-            ScaleState(1.00, 0.94, 0.92, 0),    # light trim
-            ScaleState(1.00, 0.88, 0.85, 35),   # drop "information not provided"
-            ScaleState(0.97, 0.84, 0.80, 45),   # drop risks
-            ScaleState(0.95, 0.80, 0.74, 55),   # drop problem
-            ScaleState(0.93, 0.76, 0.68, 60),   # drop solution detail
-            ScaleState(0.90, 0.72, 0.62, 68),   # drop team narrative
-            ScaleState(0.88, 0.68, 0.56, 75),   # keep only the core case
+            ScaleState(1.00, 0.88, 1.00, 0),    # tighter spacing
+            ScaleState(0.95, 0.80, 1.00, 0),    # type at the floor
+            ScaleState(0.95, 0.72, 0.88, 0),    # shorten prose
+            ScaleState(0.95, 0.66, 0.78, 0),    # shorten lists too
+            ScaleState(0.95, 0.60, 0.68, 0),
+            ScaleState(0.95, 0.60, 0.58, 0),
+            ScaleState(0.95, 0.60, 0.60, 55),   # drop the thesis
+            ScaleState(0.95, 0.60, 0.56, 60),   # drop projections
+            ScaleState(0.95, 0.60, 0.56, 75),   # keep only the core case
         ]
         ladder = ladder[: max(1, max_attempts)]
 
         best: Page | None = None
         for attempt, state in enumerate(ladder, start=1):
-            # Never go below the legibility floor. The binding constraint is the
-            # smallest body-class size in the template, which is usually the
-            # bullet size rather than the paragraph size.
-            smallest_class = min(
-                self.t.typography.body_size, self.t.typography.bullet_size
-            )
-            if smallest_class * state.font_scale < self.min_body_pt:
-                state = ScaleState(
-                    font_scale=self.min_body_pt / smallest_class,
-                    spacing_scale=state.spacing_scale,
-                    trim_ratio=state.trim_ratio,
-                    drop_below_priority=state.drop_below_priority,
-                )
+            # Body and bullet text are each held at the legibility floor when
+            # drawn; the scale stops where paragraphs reach it.
+            floor = min(1.0, self.min_body_pt / self.t.typography.body_size)
+            state = replace(state, font_scale=max(state.font_scale, floor))
 
             page = self.compose(summary, state)
             if best is None or page.overflow_pt < best.overflow_pt:
                 best = page
             if page.fits:
+                page, state = self._refill(summary, state, page)
                 if attempt > 1:
                     log.info(
                         "Content fitted on attempt %d (body %.1fpt, %.0f%% prose retained)",
@@ -918,6 +1017,17 @@ class LayoutEngine:
             best.overflow_pt, len(ladder),
         )
         return self._hard_fit(summary, ladder[-1])
+
+    def _refill(
+        self, summary: ExecutiveSummary, state: ScaleState, page: Page
+    ) -> tuple[Page, ScaleState]:
+        """Put trimmed text back while the page still has room for it."""
+        for percent in range(round(state.trim_ratio * 100) + 3, 101, 3):
+            fuller = replace(state, trim_ratio=percent / 100)
+            candidate = self.compose(summary, fuller)
+            if candidate.fits:
+                page, state = candidate, fuller
+        return page, state
 
     def fit_multipage(
         self, summary: ExecutiveSummary, max_pages: int = 3
@@ -1027,7 +1137,7 @@ class LayoutEngine:
 
 
 def fit_word_budgets_to_page(
-    template: TemplateSpec, metric_count: int, fill_target: float = 0.98
+    template: TemplateSpec, metric_count: int, fill_target: float = 0.76
 ) -> TemplateSpec:
     """Scale per-section word budgets to the page's actual capacity.
 

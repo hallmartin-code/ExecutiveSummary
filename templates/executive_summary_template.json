@@ -15,7 +15,7 @@
     "width_pt": 612.0,
     "height_pt": 792.0,
     "orientation": "portrait",
-    "margins": { "left": 54.0, "right": 54.0, "top": 48.0, "bottom": 44.0 }
+    "margins": { "left": 42.0, "right": 42.0, "top": 32.0, "bottom": 32.0 }
   },
 
   "title_bar": {
@@ -35,7 +35,8 @@
 
   "masthead": {
     "enabled": true,
-    "sidebar_width_ratio": 0.33,
+    "sidebar_width_ratio": 0.345,
+    "sidebar_bg": "#EDF2F7",
     "divider": true,
     "show_contact": true,
     "contact_heading": "Contact",
@@ -75,7 +76,7 @@
       {
         "key": "use_of_funds", "label": "Use of Funds", "group": 2,
         "source_field": "use_of_funds.summary",
-        "guidance": "One short phrase naming what the capital buys."
+        "guidance": "One short phrase naming what the capital buys, not an allocation."
       }
     ]
   },
@@ -211,11 +212,12 @@
       "approx_words": 96,
       "style": "paragraph",
       "optional": false,
-      "guidance": "The deal in one paragraph, opening with a bold lead-in on the amount and purpose. Instrument, tranches, cap, discount, interest, investor rights, capital already closed, and a bold 'Exit:' lead-in covering the exit route and any modelled returns and named acquirers.",
+      "guidance": "The deal in one paragraph, opening with a bold lead-in on the amount and purpose. Join it to the detail with an em dash: instrument, tranches, cap, discount, interest, investor rights, capital already closed, and a bold 'Exit:' lead-in covering the exit route and any modelled returns and named acquirers.",
       "source_fields": [
         "fundraising.raise_amount", "fundraising.instrument", "fundraising.round_stage",
         "fundraising.valuation", "fundraising.terms", "fundraising.capital_raised_to_date",
-        "fundraising.committed", "fundraising.lead_investor"
+        "fundraising.committed", "fundraising.lead_investor",
+        "fundraising.exit_strategy", "fundraising.potential_acquirers"
       ]
     },
     {
@@ -226,7 +228,7 @@
       "approx_words": 72,
       "style": "paragraph",
       "optional": false,
-      "guidance": "What the capital buys, in milestone order with the deck's own dates. If the deck gives milestones rather than a line-item budget, say so in an italic bracketed note rather than inventing an allocation.",
+      "guidance": "What the capital buys, in milestone order with the deck's own dates. If the deck gives milestones rather than a line-item budget, say so in a closing bracketed note rather than inventing an allocation.",
       "source_fields": [
         "use_of_funds.summary", "use_of_funds.line_items", "milestones.upcoming",
         "milestones.timeline", "financial_metrics.runway"
@@ -263,14 +265,14 @@
   ],
 
   "typography": {
-    "body_font": "Helvetica",
-    "heading_font": "Helvetica-Bold",
+    "body_font": "Carlito",
+    "heading_font": "Carlito-Bold",
     "title_size": 15.0,
-    "title_bar_size": 14.0,
+    "title_bar_size": 15.0,
     "title_bar_label_size": 9.0,
-    "masthead_name_size": 16.0,
+    "masthead_name_size": 17.0,
     "tagline_size": 8.0,
-    "heading_size": 10.0,
+    "heading_size": 11.0,
     "body_size": 9.0,
     "bullet_size": 8.5,
     "sidebar_label_size": 8.0,
@@ -283,7 +285,7 @@
     "footer_size": 6.8,
     "heading_case": "as-is",
     "heading_tracking": 0.0,
-    "line_height": 1.22
+    "line_height": 1.14
   },
 
   "colors": {
@@ -299,8 +301,8 @@
   },
 
   "spacing": {
-    "section_gap": 8.0,
-    "heading_gap": 2.5,
+    "section_gap": 5.0,
+    "heading_gap": 1.5,
     "paragraph_gap": 4.0,
     "bullet_indent": 12.0,
     "column_gap": 16.0

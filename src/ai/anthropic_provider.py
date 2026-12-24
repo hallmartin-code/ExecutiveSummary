@@ -11,10 +11,11 @@ import json
 import os
 import re
 import time
+from threading import Lock
 from typing import Any
 
 from ..utils.logging import get_logger
-from .base import AIProvider
+from .base import AIProvider, AIStepError
 from .prompts import (
     QA_PROMPT,
     REFERENCE_PROMPT,
@@ -25,9 +26,30 @@ from .prompts import (
 
 log = get_logger("anthropic")
 
-DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
+DEFAULT_MODEL = "claude-sonnet-5-6"
+#: Sonnet 5.6 thinks before it answers, and that thinking counts against
+#: max_tokens, so every call gets at least this much room. Without it a
+#: 2-4k cap can be spent on reasoning before the JSON is written.
+MIN_MAX_TOKENS = 16000
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 2.0
+
+
+def _describe_failure(exc: Exception | None, model: str) -> str:
+    """Say in plain language why a call failed, without echoing the API reply."""
+    import anthropic
+
+    if isinstance(exc, anthropic.NotFoundError):
+        return f"The AI model '{model}' is not available. It may have been retired."
+    if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        return "The Anthropic API key was rejected."
+    if isinstance(exc, anthropic.RateLimitError):
+        return "The Anthropic API rate limit was reached. Try again in a few minutes."
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "The Anthropic API could not be reached. Try again in a few minutes."
+    if isinstance(exc, anthropic.BadRequestError) and "credit balance" in str(exc).lower():
+        return "The Anthropic account is out of credit."
+    return f"The request to Claude failed ({type(exc).__name__})."
 
 
 def _repair_truncated_json(text: str) -> dict[str, Any]:
@@ -179,9 +201,12 @@ class AnthropicProvider(AIProvider):
 
         self.model = model or DEFAULT_MODEL
         self._client = Anthropic(api_key=key.strip())
+        self._usage_lock = Lock()   # slides are read in parallel
         self.call_count = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        #: Optional steps that failed. The run continues, but the user is told.
+        self.step_warnings: list[str] = []
         log.info("AI provider ready: anthropic / %s", self.model)
 
     # -- transport ----------------------------------------------------------
@@ -191,9 +216,13 @@ class AnthropicProvider(AIProvider):
         system: str,
         content: list[dict[str, Any]] | str,
         max_tokens: int = 4096,
-        temperature: float = 0.0,
     ) -> str:
-        """One message round-trip with retry on transient failures."""
+        """One message round-trip with retry on transient failures.
+
+        No `temperature` is sent: Sonnet 5.6 rejects any non-default value with
+        a 400. Determinism comes from the prompts and the JSON schema instead.
+        """
+        max_tokens = max(max_tokens, MIN_MAX_TOKENS)
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
         last_error: Exception | None = None
 
@@ -202,19 +231,26 @@ class AnthropicProvider(AIProvider):
                 response = self._client.messages.create(
                     model=self.model,
                     max_tokens=max_tokens,
-                    temperature=temperature,
                     system=system,
                     messages=[{"role": "user", "content": blocks}],
                 )
-                self.call_count += 1
                 usage = getattr(response, "usage", None)
-                if usage:
-                    self.input_tokens += getattr(usage, "input_tokens", 0) or 0
-                    self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+                with self._usage_lock:
+                    self.call_count += 1
+                    if usage:
+                        self.input_tokens += getattr(usage, "input_tokens", 0) or 0
+                        self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+                stop_reason = getattr(response, "stop_reason", None)
+                if stop_reason == "refusal":
+                    raise AIStepError("Claude declined to process this deck's content.")
+                if stop_reason == "max_tokens":
+                    log.warning("Reply hit the %d-token limit and may be cut off", max_tokens)
                 return "".join(
                     block.text for block in response.content
                     if getattr(block, "type", "") == "text"
                 )
+            except AIStepError:
+                raise
             except Exception as exc:
                 last_error = exc
                 name = type(exc).__name__
@@ -230,8 +266,8 @@ class AnthropicProvider(AIProvider):
                 break
 
         # Message text is redacted by the logging filter before it is emitted.
-        log.error("AI call failed after %d attempts: %s", MAX_RETRIES, last_error)
-        raise RuntimeError(f"Anthropic API call failed: {type(last_error).__name__}")
+        log.error("AI call failed after %d attempt(s): %s", attempt + 1, last_error)
+        raise AIStepError(_describe_failure(last_error, self.model)) from last_error
 
     # -- AIProvider ---------------------------------------------------------
 
@@ -273,7 +309,10 @@ class AnthropicProvider(AIProvider):
         ]
         try:
             raw = self._call(SLIDE_VISION_PROMPT, content, max_tokens=2000)
-        except RuntimeError:
+        except AIStepError:
+            self.step_warnings.append(
+                f"Slide {slide_number}: charts and images could not be read."
+            )
             return {"slide": slide_number, "text": "", "metrics": [], "confidence": 0.0}
         data = _extract_json(raw)
         data.setdefault("slide", slide_number)
@@ -290,13 +329,12 @@ class AnthropicProvider(AIProvider):
             + json.dumps(deck_payload.get("metrics", [])[:220], indent=1)
         )
         # The investor schema is wide; a tight cap truncates the reply mid-object.
-        raw = self._call(STRUCTURE_PROMPT, payload, max_tokens=16000)
+        # 21,000 is about the most the SDK accepts without streaming.
+        raw = self._call(STRUCTURE_PROMPT, payload, max_tokens=21000)
         data = _extract_json(raw)
         if not data:
-            log.warning(
-                "Could not parse the structuring reply (%d characters); "
-                "falling back to heuristic extraction.", len(raw or ""),
-            )
+            log.error("Could not parse the structuring reply (%d characters)", len(raw or ""))
+            raise AIStepError("Claude's reply could not be read. Try again.")
         return data
 
     def generate_summary(
@@ -308,8 +346,12 @@ class AnthropicProvider(AIProvider):
             + "\n\nSECTIONS TO WRITE, WITH WORD BUDGETS:\n"
             + json.dumps(template_payload, indent=1)
         )
-        raw = self._call(SUMMARY_PROMPT, payload, max_tokens=4000, temperature=0.1)
-        return _extract_json(raw)
+        raw = self._call(SUMMARY_PROMPT, payload, max_tokens=4000)
+        data = _extract_json(raw)
+        if not data:
+            log.error("Could not parse the drafting reply (%d characters)", len(raw or ""))
+            raise AIStepError("Claude's reply could not be read. Try again.")
+        return data
 
     def review_summary(
         self, summary_payload: dict[str, Any], evidence_payload: dict[str, Any]
@@ -322,7 +364,8 @@ class AnthropicProvider(AIProvider):
         )
         try:
             raw = self._call(QA_PROMPT, payload, max_tokens=3000)
-        except RuntimeError:
+        except AIStepError:
+            self.step_warnings.append("The AI review of the finished draft did not run.")
             return {"passed": True, "issues": [], "warnings": ["QA pass unavailable."],
                     "revisions": {}}
         data = _extract_json(raw)

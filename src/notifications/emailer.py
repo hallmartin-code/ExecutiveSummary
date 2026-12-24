@@ -172,7 +172,9 @@ def build_summary(result: Any, config: Any) -> tuple[str, str, str]:
     company = result.company_name or "Unknown company"
     validation_ok = bool(result.validation and result.validation.passed)
     qa_ok = bool(result.qa and result.qa.passed)
-    status = "OK" if validation_ok and qa_ok else "REVIEW"
+    # Follow the verdict shown in the app, so the two never disagree.
+    outcome = getattr(result, "outcome", None) or ("Pass" if validation_ok and qa_ok else "Fail")
+    status = {"Pass": "OK", "Review": "REVIEW"}.get(outcome, "FAILED")
 
     subject = f"[{status}] One-pager - {company}"
 
@@ -186,8 +188,9 @@ def build_summary(result: Any, config: Any) -> tuple[str, str, str]:
         ("Slides parsed", str(slides)),
         ("Investor facts", str(facts)),
         ("Derived metrics", str(len(result.derived_metrics))),
-        ("PDF validation", "passed" if validation_ok else "FAILED"),
-        ("Quality control", "passed" if qa_ok else "FAILED"),
+        ("Result", outcome),
+        ("Layout check", "passed" if validation_ok else "FAILED"),
+        ("Content check", "passed" if qa_ok else "FAILED"),
         ("Model", config.model if config.ai_available else "deterministic (no AI)"),
         ("Elapsed", f"{result.elapsed_seconds}s"),
     ]
