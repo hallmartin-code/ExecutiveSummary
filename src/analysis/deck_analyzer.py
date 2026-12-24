@@ -8,6 +8,7 @@ both are validated against the evidence ledger before anything downstream sees t
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,27 @@ log = get_logger("deck_analyzer")
 # ---------------------------------------------------------------------------
 # Vision pass
 # ---------------------------------------------------------------------------
+
+
+# Slides read at once. A long picture deck would take many minutes one at a time.
+VISION_WORKERS = 6
+
+
+def _check_pictures_were_read(deck: DeckDocument, provider: Any) -> None:
+    """Refuse to summarise a deck whose content is mostly pictures nobody read."""
+    unread = [s.slide for s in deck.slides if s.is_picture_only and not s.vision_text]
+    if not unread:
+        return
+    if len(unread) * 2 >= len(deck.slides):
+        raise AIStepError(
+            f"{len(unread)} of this deck's {len(deck.slides)} slides are pictures that "
+            "could not be read, so a summary would miss most of the deck. Try again."
+        )
+    warnings = getattr(provider, "step_warnings", None)
+    if warnings is not None:
+        warnings.append(
+            "Not read (picture slides): " + ", ".join(str(n) for n in unread) + "."
+        )
 
 
 def run_visual_pass(
@@ -65,20 +87,24 @@ def run_visual_pass(
         by_number = {s.slide: s for s in deck.slides}
         use_ai = config.ai_available and config.use_vision and getattr(provider, "available", False)
 
-        for image in images:
-            slide = by_number.get(image.slide)
-            if slide is None:
-                continue
+        def read(image: Any) -> dict[str, Any]:
+            try:
+                return provider.extract_slide(
+                    image.slide, image.to_base64(), by_number[image.slide].native_only_text()
+                )
+            except Exception as exc:
+                log.warning("Vision pass failed on slide %s: %s", image.slide, exc)
+                return {}
 
+        images = [image for image in images if image.slide in by_number]
+        results: list[dict[str, Any]] = [{} for _ in images]
+        if use_ai:
+            with ThreadPoolExecutor(max_workers=VISION_WORKERS) as pool:
+                results = list(pool.map(read, images))
+
+        for image, result in zip(images, results):
+            slide = by_number[image.slide]
             if use_ai:
-                try:
-                    result = provider.extract_slide(
-                        image.slide, image.to_base64(), slide.native_only_text()
-                    )
-                except Exception as exc:
-                    log.warning("Vision pass failed on slide %s: %s", image.slide, exc)
-                    result = {}
-
                 text_parts: list[str] = []
                 if result.get("text"):
                     text_parts.append(str(result["text"]))
@@ -142,6 +168,7 @@ _LIST_FIELDS = {
     ("intellectual_property", "patents"),
     ("go_to_market", "channels"),
     ("go_to_market", "distribution_partners"),
+    ("fundraising", "potential_acquirers"),
     ("use_of_funds", "line_items"),
     ("milestones", "upcoming"),
     ("milestones", "achieved"),
@@ -384,6 +411,14 @@ _GENERIC_DOMAINS = {
 }
 
 
+# Titles left over from a slide template, not a company.
+_PLACEHOLDER_NAME_RE = re.compile(
+    r"^\W*(?:(?:pitcher|company|startup|presenter|your|client)(?:'s)?\s+(?:company\s+)?name"
+    r"|untitled.*|presentation\s*\d*|powerpoint presentation|pitch deck|title|slide 1)\W*$",
+    re.IGNORECASE,
+)
+
+
 def _infer_company_name(deck: DeckDocument) -> tuple[str | None, int, float]:
     """Best-effort company name, preferring evidence over the title slide."""
     # 1. Non-generic email domain (contact slides are highly reliable).
@@ -401,13 +436,17 @@ def _infer_company_name(deck: DeckDocument) -> tuple[str | None, int, float]:
     # 3. Document metadata, minus any trailing descriptor.
     candidate = (deck.metadata.get("title") or "").strip()
     candidate = re.split(r"\s+[-–|]\s+|:\s+", candidate)[0].strip()
-    if 2 <= len(candidate) <= 45 and not candidate.lower().endswith((".pdf", ".pptx")):
+    if (
+        2 <= len(candidate) <= 45
+        and not candidate.lower().endswith((".pdf", ".pptx"))
+        and not _PLACEHOLDER_NAME_RE.match(candidate)
+    ):
         return candidate, 1, 0.55
 
     # 4. The title slide, as a last resort.
     if deck.slides and deck.slides[0].title:
         first = re.split(r"\s+[-–|]\s+|:\s+", deck.slides[0].title)[0].strip()
-        if 2 <= len(first) <= 45:
+        if 2 <= len(first) <= 45 and not _PLACEHOLDER_NAME_RE.match(first):
             return first, 1, 0.45
 
     return None, 1, 0.0
@@ -582,6 +621,27 @@ def detect_missing_information(data: InvestorData) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _drop_unprinted_contact_details(data: InvestorData, deck_text: str) -> None:
+    """Keep an email or phone number only if the deck prints it.
+
+    The number check cannot catch an invented address, and a wrong one would send
+    investors to a stranger.
+    """
+    email = data.company.contact_email
+    if email.present and str(email.value).lower() not in deck_text.lower():
+        log.warning("Rejected a contact email that is not in the deck")
+        data.company.contact_email = Fact.missing()
+
+    phone = data.company.contact_phone
+    if phone.present:
+        digits = re.sub(r"\D", "", str(phone.value))
+        # Compare line by line, so digits from unrelated figures cannot join up.
+        lines = (re.sub(r"\D", "", line) for line in deck_text.splitlines())
+        if len(digits) < 7 or not any(digits in line for line in lines):
+            log.warning("Rejected a contact phone number that is not in the deck")
+            data.company.contact_phone = Fact.missing()
+
+
 def analyze_deck(
     deck: DeckDocument, config: PipelineConfig, provider: Any
 ) -> tuple[InvestorData, EvidenceLedger]:
@@ -611,6 +671,7 @@ def analyze_deck(
         except Exception as exc:
             log.exception("AI structuring failed")
             raise AIStepError("Claude's reply could not be processed.") from exc
+        _check_pictures_were_read(deck, provider)
         # No heuristic stand-in: that is how an unusable page once went out.
         if not accepted:
             raise AIStepError("Claude found no facts that could be matched to the deck.")
@@ -619,6 +680,8 @@ def analyze_deck(
         if accepted:
             log.info("Supplementing sparse AI output with heuristic extraction")
         accepted += heuristic_structure(deck, data)
+
+    _drop_unprinted_contact_details(data, deck.full_text())
 
     if config.company_name_override:
         data.company.company_name = Fact(

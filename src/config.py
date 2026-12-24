@@ -156,8 +156,13 @@ class RenderConfig:
     allow_multipage: bool = False
     min_body_font_pt: float = 8.5
     preferred_body_font_pt: float = 10.0
-    max_layout_attempts: int = 8
+    max_layout_attempts: int = 10
     render_dpi: int = 150
+
+
+# Slides Claude may read as images in one run. High enough for a whole deck: slides
+# exported as pictures carry the raise, the team and even the company name.
+DEFAULT_VISION_BUDGET = 60
 
 
 @dataclass
@@ -180,7 +185,7 @@ class PipelineConfig:
     use_vision: bool = True
     external_research: bool = False  # OFF by default; never silently enabled.
 
-    vision_slide_budget: int = 14
+    vision_slide_budget: int = DEFAULT_VISION_BUDGET
     render: RenderConfig = field(default_factory=RenderConfig)
 
     verbose: bool = False

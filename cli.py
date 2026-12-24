@@ -12,7 +12,14 @@ import sys
 from pathlib import Path
 
 from src.ai.base import AIStepError
-from src.config import AVAILABLE_MODELS, DEFAULT_MODEL, INPUT_DIR, OUTPUT_DIR, PipelineConfig
+from src.config import (
+    AVAILABLE_MODELS,
+    DEFAULT_MODEL,
+    DEFAULT_VISION_BUDGET,
+    INPUT_DIR,
+    OUTPUT_DIR,
+    PipelineConfig,
+)
 from src.pipeline import generate_executive_summary
 from src.utils.files import InputValidationError
 from src.utils.logging import get_logger, set_verbose
@@ -57,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Omit the 'information not provided' section from the page.")
     p.add_argument("--external-research", action="store_true",
                    help="Permit outside data (OFF by default; changes grounding guarantees).")
-    p.add_argument("--vision-budget", type=int, default=14,
+    p.add_argument("--vision-budget", type=int, default=DEFAULT_VISION_BUDGET,
                    help="Maximum slides sent to the multimodal model (default: 14).")
     p.add_argument("--allow-multipage", action="store_true",
                    help="Permit more than one page instead of prioritising content.")

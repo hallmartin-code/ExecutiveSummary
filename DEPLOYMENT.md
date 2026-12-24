@@ -116,7 +116,7 @@ Railway waits for `/_stcore/health` to return `200 ok` before routing traffic.
 4. Confirm the **Final check** reads Pass, then check the Preview tab and the PDF download.
    **Try it with a sample deck** runs the same steps on a fictional company.
 
-Expect roughly 90 seconds for a 10-slide deck and 5–6 minutes for a 30-slide deck with the
+Slides are read as images six at a time, so a long picture deck takes longer with the
 multimodal pass on. With `SHOW_TECHNICAL_SETTINGS=true`, lower
 **Slides sent to vision** in the sidebar to trade depth for speed.
 

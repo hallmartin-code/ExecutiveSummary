@@ -20,8 +20,8 @@ STYLE_RULES = """
 WRITING STYLE (venture-capital investment memo):
 - Factual, concise, analytical, specific, metric-driven, third person.
 - Lead with what the company does and the evidence, not with adjectives.
-- Attribute company projections and self-reported figures ("the company reports",
-  "the deck projects") rather than asserting them as established fact.
+- Say when a figure is a projection, a target, or an expression of interest. Do not
+  open sentences with "the company reports" or "the deck states".
 - BANNED WORDS: revolutionary, groundbreaking, massive, game-changing, world-class,
   disruptive, incredible, unique, cutting-edge, best-in-class, transformative,
   paradigm, unprecedented, exciting, huge, amazing, leading, innovative, robust,
@@ -79,7 +79,9 @@ Return ONLY a JSON object with this shape (omit keys with no deck support):
 {{
   "company": {{"company_name": {{...}}, "tagline": {{...}}, "description": {{...}},
                "headquarters": {{...}}, "year_founded": {{...}}, "industry": {{...}},
-               "website": {{...}}, "stage": {{...}}}},
+               "website": {{...}}, "stage": {{...}},
+               "contact_name": {{...}}, "contact_role": {{...}},
+               "contact_email": {{...}}, "contact_phone": {{...}}}},
   "problem": {{"customer_problem": {{...}}, "magnitude": {{...}},
                "existing_alternatives": {{...}}, "cost_of_problem": {{...}}, "urgency": {{...}}}},
   "solution": {{"product_service": {{...}}, "how_it_works": {{...}}, "value_proposition": {{...}}}},
@@ -114,11 +116,78 @@ Return ONLY a JSON object with this shape (omit keys with no deck support):
   "fundraising": {{"raise_amount": {{...}}, "instrument": {{...}}, "round_stage": {{...}},
                    "valuation": {{...}}, "terms": {{...}},
                    "capital_raised_to_date": {{...}}, "committed": {{...}},
-                   "lead_investor": {{...}}, "runway": {{...}}}},
+                   "lead_investor": {{...}}, "runway": {{...}},
+                   "exit_strategy": {{...}}, "potential_acquirers": [{{...}}]}},
   "use_of_funds": {{"summary": {{...}}, "line_items": [{{...}}]}},
   "milestones": {{"upcoming": [{{...}}], "achieved": [{{...}}], "timeline": {{...}}}},
   "risks": {{"identified": [{{...}}], "mitigations": [{{...}}]}}
 }}"""
+
+
+# Taken from TEN Capital's model executive summary. Patterns only: every bracket is
+# a slot for a deck fact, so nothing here can leak into a page as if it were one.
+MODEL_PAGE = """
+MODEL PAGE - match this form, density and tone. Replace every [slot] with a deck fact.
+Drop any phrase whose slot the deck does not fill, and never print a bracketed slot.
+
+sidebar
+  stage: "[Instrument] round ([earlier round] closed; [position in the sequence])"
+  raise: "[amount] [instrument]"
+  terms: "[cap] · [discount] · [interest] · [investor rights]"
+  industry: "[Sector] — [sub-sector]"
+  market_size: "[core size] core ([what is counted]); [size] across adjacent verticals"
+  use_of_funds: "[milestone] & [milestone]"
+corporate_summary (two sentences)
+  "[Company] is developing [product] that replaces [status quo] with [mechanism] for
+  [customer]. The [product] targets [milestone] within [time] and a [size] core market,
+  consolidating [functions] into one [form]."
+key_facts (two to four; the label names the point, the evidence is all figures)
+  "Problem scale: [number affected] each year from [cause]; [number] [worst outcome];
+  [cost] annually."
+  "[Status quo] failure: [status quo] is [age] technology — only [n] of [m] [cases] are
+  performed correctly — driving [consequence]."
+innovative_solution
+  "Why now: [enabling changes] now make [capability] possible. [Company] delivers
+  [capability], [capability] and [capability] in a [form]. [Authority or trend] now
+  [change], aligning [standard] with the product."
+products_platform (a product passage, then the labelled passages)
+  "One [product] consolidates [functions] — replacing [alternatives]. Current version:
+  [status]. Business model ([type]): [price] ([margin]) plus [recurring item] at [price]
+  ([margin]). Intellectual property: [patent] issued [date]; [application] pending."
+target_markets
+  "Core — [segment]: TAM [x] ([basis]) · SAM [y] ([basis]) · SOM [z] ([share, period])."
+  "Adjacent verticals: [segment] ([size] TAM), [segment] ([size] TAM)."
+competitive_advantages (concrete and comparative; label only where it helps)
+  "[Operating advantage] vs. [the standard way]."
+  "Cost position vs. incumbents: [name] [price] · [name] [price] · [name] [price]."
+commercial_validation (name the third party, the action and the date)
+  "[Investor group] due diligence completed; backers include [names]."
+  "[Distributor] ([reach]) expressed interest in [action] once [condition]."
+projected_financials caption
+  "$ thousands. [Metric] turns positive in [year]; [metric] reaches [figure] by [year]."
+financing_opportunity (the claim, an em dash, the terms, then the exit)
+  "[Company] is raising [amount] in [instrument] to reach [milestone] in [time] —
+  [tranches], on a [cap], [discount] and [rights]. [Prior round] has already closed.
+  Exit: [route and timing] implies [valuation]. Potential acquirers include [names]."
+use_of_funds (milestone order, separated by semicolons)
+  "The [amount] funds [goal]: [work] ([date]); [work] ([date]); then [work]. [Note: the
+  deck presents milestone-based use of funds, not a line-item budget allocation.]"
+  Keep that note only when it is true of this deck.
+management_team
+  "[Name], [credential] — [Role]. [Years and field]; [notable result] (full-time)."
+  "Advisors: [Name], [credential] ([Area] — [position]); [Name] ([Area] — [position])."
+investment_thesis (one or two sentences, no new facts)
+  "A [size] core market is still served by [status quo]. [Company] offers [defensible
+  advantage], [path to market], [margin or revenue model], [validation], and a [amount]
+  raise to reach [milestone]."
+not_stated: short noun phrases, for example "mailing address", "company website"
+
+HOW IT READS
+- Telegraphic and dense. Nearly every sentence carries a figure, a name or a date.
+- Figures sit in parentheses after the thing they measure. "·" separates parallel
+  values, ";" separates related facts, and " — " introduces the consequence.
+- Expand an abbreviation at first use, then use it alone.
+"""
 
 
 SUMMARY_PROMPT = f"""You are a venture-capital analyst writing a one-page investor
@@ -127,6 +196,8 @@ executive summary from structured deck data.
 {GROUNDING_RULES}
 
 {STYLE_RULES}
+
+{MODEL_PAGE}
 
 The executive summary should let an investor answer quickly: what the company does,
 what problem it solves, who buys it, how large the opportunity is, what evidence of
@@ -139,7 +210,9 @@ Hard constraints:
   detected and the draft rejected.
 - Derived metrics supplied to you are already computed; use them verbatim.
 - If a section has no supporting data, return null for it rather than padding.
-- Do not repeat the same figure in more than one section.
+- The raise and the core market size may appear in the sidebar, the corporate summary,
+  their own section and the investment thesis. State every other figure once.
+- Use most of each word budget when the deck has the facts. A sparse page is a defect.
 - Metric callouts: choose only from the metrics supplied. Do not fill empty slots.
   Labels must be <= 22 characters; values <= 14 characters, as printed in the data.
 

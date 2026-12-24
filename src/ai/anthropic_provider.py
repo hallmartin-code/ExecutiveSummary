@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+from threading import Lock
 from typing import Any
 
 from ..utils.logging import get_logger
@@ -200,6 +201,7 @@ class AnthropicProvider(AIProvider):
 
         self.model = model or DEFAULT_MODEL
         self._client = Anthropic(api_key=key.strip())
+        self._usage_lock = Lock()   # slides are read in parallel
         self.call_count = 0
         self.input_tokens = 0
         self.output_tokens = 0
@@ -232,11 +234,12 @@ class AnthropicProvider(AIProvider):
                     system=system,
                     messages=[{"role": "user", "content": blocks}],
                 )
-                self.call_count += 1
                 usage = getattr(response, "usage", None)
-                if usage:
-                    self.input_tokens += getattr(usage, "input_tokens", 0) or 0
-                    self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+                with self._usage_lock:
+                    self.call_count += 1
+                    if usage:
+                        self.input_tokens += getattr(usage, "input_tokens", 0) or 0
+                        self.output_tokens += getattr(usage, "output_tokens", 0) or 0
                 stop_reason = getattr(response, "stop_reason", None)
                 if stop_reason == "refusal":
                     raise AIStepError("Claude declined to process this deck's content.")

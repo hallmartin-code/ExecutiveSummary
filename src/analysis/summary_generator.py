@@ -386,7 +386,7 @@ def tidy_terminal_punctuation(text: str | None) -> str | None:
     cleaned = text.rstrip()
     if not cleaned:
         return None
-    if cleaned[-1] in ".!?":
+    if cleaned[-1] in ".!?" or cleaned.endswith((".]", ".)")):
         return cleaned
     # Drop a dangling connector before closing the sentence.
     cleaned = re.sub(r"[,;:]\s*(?:and|or|with|including)?\s*$", "", cleaned).rstrip()
@@ -919,7 +919,7 @@ def compose_with_ai(
             continue
 
         setattr(summary, field, _trim_to_words(
-            text, _budget_for(field, 110 if field == "corporate_summary" else 75)
+            text, int(_budget_for(field, 110 if field == "corporate_summary" else 75) * 1.35)
         ))
         summary.source_slides[field] = check.matched_slides
 
@@ -997,8 +997,9 @@ def compose_with_ai(
         summary.contact = ContactBlock(
             name=(contact_raw.get("name") or None),
             role=(contact_raw.get("role") or None),
-            email=(contact_raw.get("email") or None),
-            phone=(contact_raw.get("phone") or None),
+            # Checked against the deck during extraction; never the draft's own copy.
+            email=data.company.contact_email.value,
+            phone=data.company.contact_phone.value,
         )
 
     # -- Financials table ---------------------------------------------------

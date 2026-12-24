@@ -21,6 +21,7 @@ from src.config import (  # noqa: E402
     NOTIFY_EMAIL_TO,
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
+    DEFAULT_VISION_BUDGET,
     IS_MANAGED_DEPLOYMENT,
     MAX_UPLOAD_BYTES,
     OUTPUT_DIR,
@@ -119,7 +120,7 @@ with st.sidebar:
     # What a client gets. The controls below replace these where they are shown.
     reference_file = None
     use_ai, model = True, DEFAULT_MODEL
-    use_vision, vision_budget = True, 14
+    use_vision, vision_budget = True, DEFAULT_VISION_BUDGET
     external_research = False
     min_font, allow_multipage, verbose = 8.5, False, False
 
@@ -150,7 +151,8 @@ with st.sidebar:
             help="Sends visually dense slides to the model so chart content is not lost.",
         )
         vision_budget = st.slider(
-            "Slides sent to vision", 0, 30, 14, disabled=not (use_ai and use_vision)
+            "Slides sent to vision", 0, 100, DEFAULT_VISION_BUDGET,
+            disabled=not (use_ai and use_vision)
         )
         external_research = st.checkbox(
             "External research", value=False,

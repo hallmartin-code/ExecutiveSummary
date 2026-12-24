@@ -350,7 +350,7 @@ python cli.py \
 | `--no-vision` | off | Skip the multimodal pass over chart-heavy slides |
 | `--no-missing-notices` | off | Omit the "information not provided" section |
 | `--external-research` | off | Permit non-deck data (relaxes the grounding guarantee) |
-| `--vision-budget` | 14 | Maximum slides sent to the multimodal model |
+| `--vision-budget` | 60 | Maximum slides sent to the multimodal model |
 | `--min-font` | 8.5 | Body-font floor in points |
 | `--allow-multipage` | off | Permit more than one page |
 | `--verbose`, `-v` | off | Debug logging |
@@ -561,11 +561,14 @@ preserved in the analysis JSON:
 Overflow is never solved by shrinking type into illegibility. The layout engine escalates
 in a fixed order:
 
-1. shorten prose,
-2. drop the lowest-priority sections (in investor-priority order: the investment case and
-   metrics survive longest, "information not provided" goes first),
-3. tighten spacing,
-4. reduce type size — never below `--min-font` (default 8.5 pt, preferred 9–10.5 pt).
+1. tighten spacing,
+2. set type at the floor, `--min-font` (default 8.5 pt), and never below it,
+3. shorten paragraphs at a sentence end and leave off the last items of long lists,
+   then put text back while the page still has room,
+4. drop whole sections, starting with the investment thesis.
+
+The page is set in Carlito (`assets/fonts`, SIL Open Font License), which has the same
+letter widths as the Calibri used in the Word training document.
 
 Word budgets are scaled to the page's measured capacity, using the reference for the
 *relative* weight of each section, so a short reference does not leave the page
