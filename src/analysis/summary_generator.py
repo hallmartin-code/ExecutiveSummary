@@ -11,6 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..ai.base import AIStepError
 from ..config import PipelineConfig
 from ..utils.logging import get_logger
 from .evidence import Classification, EvidenceLedger
@@ -212,9 +213,9 @@ def strip_marketing_language(text: str | None) -> tuple[str | None, list[str]]:
 # not on an investor one-pager. They are captured before being stripped.
 # Handles "(slide 19)", "(slides 2, 9)", "(slides 26-28)", and "(see slides 3 and 4)".
 _CITATION_RE = re.compile(
-    r"\s*\((?:see\s+)?slides?\.?\s*([\d,\s&\-â€“â€”]+(?:and\s*\d+\s*)?)\)", re.IGNORECASE
+    r"\s*\((?:see\s+)?slides?\.?\s*([\d,\s&\-–—]+(?:and\s*\d+\s*)?)\)", re.IGNORECASE
 )
-_RANGE_RE = re.compile(r"(\d+)\s*[\-â€“â€”]\s*(\d+)")
+_RANGE_RE = re.compile(r"(\d+)\s*[\-–—]\s*(\d+)")
 
 
 def strip_slide_citations(text: str | None) -> tuple[str | None, list[int]]:
@@ -247,7 +248,7 @@ def strip_slide_citations(text: str | None) -> tuple[str | None, list[int]]:
 
 
 # Abbreviations whose full stop does not end a sentence. Without this, trimming
-# "â€¦in the US. The U.S. Air Force usesâ€¦" can leave a paragraph ending "The U.S."
+# "…in the US. The U.S. Air Force uses…" can leave a paragraph ending "The U.S."
 _ABBREVIATIONS = {
     "u.s", "u.k", "u.s.a", "e.g", "i.e", "etc", "vs", "inc", "corp", "co", "ltd",
     "llc", "plc", "dr", "mr", "mrs", "ms", "prof", "st", "jr", "sr", "no", "fig",
@@ -267,7 +268,7 @@ def last_sentence_end(text: str) -> int:
         if match.group(0) == ".":
             preceding = text[: match.start()]
             token = re.split(r"[\s(\[\"']", preceding)[-1].lower().rstrip(".")
-            # "U.S", "Ph.D", "A" (an initial) â€” all non-terminal.
+            # "U.S", "Ph.D", "A" (an initial) — all non-terminal.
             if token in _ABBREVIATIONS or re.fullmatch(r"(?:[a-z]\.)*[a-z]", token):
                 continue
         best = match.start()
@@ -329,7 +330,7 @@ def _trim_to_words(text: str | None, max_words: int) -> str | None:
 # Metric selection
 # ---------------------------------------------------------------------------
 
-# (label, section, field, priority) â€” priority orders the callout band.
+# (label, section, field, priority) — priority orders the callout band.
 _METRIC_CANDIDATES: list[tuple[str, str, str, int]] = [
     ("ARR", "traction", "arr", 10),
     ("Revenue", "traction", "revenue", 10),
@@ -365,11 +366,11 @@ _CURRENCY_LABELS = {
     "raised to date", "committed", "pricing", "ltv/cac", "bookings",
 }
 
-_CURRENCY_RE = re.compile(r"[$â‚¬Â£]|\b\d+(?:\.\d+)?\s?(?:[KMB]|thousand|million|billion)\b", re.IGNORECASE)
+_CURRENCY_RE = re.compile(r"[$€£]|\b\d+(?:\.\d+)?\s?(?:[KMB]|thousand|million|billion)\b", re.IGNORECASE)
 
 
 def _metric_value_ok(value: str) -> bool:
-    """A callout must be a short, punchy figure â€” not a sentence."""
+    """A callout must be a short, punchy figure — not a sentence."""
     v = (value or "").strip()
     return bool(v) and len(v) <= _MAX_VALUE_CHARS and bool(re.search(r"\d", v))
 
@@ -509,7 +510,7 @@ def compose_deterministic(
     """Build the summary from schema values alone, with no generative step.
 
     Sentences are assembled from extracted values, so the output is necessarily
-    grounded â€” it is drier than the AI path but never invents anything.
+    grounded — it is drier than the AI path but never invents anything.
     """
     name = data.resolved_company_name(config.company_name_override)
     budgets = {s.key: s.approx_words for s in template.sections}
@@ -612,9 +613,9 @@ def compose_deterministic(
     if data.market.tam.present:
         market = f"TAM {data.market.tam.value}"
         if data.market.sam.present:
-            market += f" Â· SAM {data.market.sam.value}"
+            market += f" · SAM {data.market.sam.value}"
         if data.market.som.present:
-            market += f" Â· SOM {data.market.som.value}"
+            market += f" · SOM {data.market.som.value}"
         summary.target_markets.append(item("Core market", market) or market)
     for label, fact in (
         ("Target customer", data.market.target_customer),
@@ -635,7 +636,7 @@ def compose_deterministic(
         entry = item(label, fact.value if fact.present else None)
         if entry:
             summary.competitive_advantages.append(entry)
-    competitors = _join_facts(data.competitive_advantage.competitors, 5, " Â· ")
+    competitors = _join_facts(data.competitive_advantage.competitors, 5, " · ")
     if competitors:
         summary.competitive_advantages.append(f"Cost position vs. incumbents: {competitors}")
 
@@ -702,7 +703,7 @@ def compose_deterministic(
     for member in (data.team.founders + data.team.executives)[:4]:
         bits = [member.name]
         if member.role:
-            bits.append(f"â€” {member.role}.")
+            bits.append(f"— {member.role}.")
         detail = member.credentials or ""
         if member.commitment:
             detail = f"{detail} ({member.commitment})".strip()
@@ -789,7 +790,7 @@ def _build_financial_table(data: InvestorData) -> FinancialTable:
         if label not in grid:
             continue
         row = [label.replace("Ebitda", "EBITDA")]
-        row.extend(grid[label].get(y, "â€“") for y in years)
+        row.extend(grid[label].get(y, "–") for y in years)
         rows.append(row)
         if len(rows) >= 6:
             break
@@ -884,9 +885,11 @@ def compose_with_ai(
 
     try:
         result = provider.generate_summary(_investor_payload(data), request)
+    except AIStepError:
+        raise
     except Exception as exc:
-        log.warning("AI summary generation failed (%s); using deterministic composition", exc)
-        return None
+        log.exception("AI summary generation failed")
+        raise AIStepError("Claude's reply could not be processed.") from exc
     if not result:
         return None
 
@@ -1310,7 +1313,7 @@ def run_quality_control(
             summary.tagline = cleaned
             result.revisions_applied.append("tagline: removed promotional language")
 
-    # 2. Factual grounding â€” the hard gate.
+    # 2. Factual grounding — the hard gate.
     for field in _TEXT_SECTIONS:
         text = summary.section_as_text(field)
         if not text.strip():
@@ -1347,7 +1350,7 @@ def run_quality_control(
                 "quote": f"{metric.label}: {metric.value}",
             })
 
-    # 3. Numeric consistency â€” the same label must not carry two values.
+    # 3. Numeric consistency — the same label must not carry two values.
     by_label: dict[str, set[str]] = {}
     for metric in summary.metrics:
         by_label.setdefault(metric.label.lower(), set()).add(metric.value)
@@ -1393,7 +1396,7 @@ def run_quality_control(
             else:
                 seen_sentences[key] = field
 
-    # 5. Missing context â€” projections must be labelled as such.
+    # 5. Missing context — projections must be labelled as such.
     projection_values = {
         f.value for f in data.financial_metrics.projections if f.present and f.value
     }
@@ -1533,7 +1536,7 @@ def run_quality_control(
 
     result.passed = not result.critical_issues
     log.info(
-        "QA: %s â€” %d issue(s), %d warning(s), %d revision(s)",
+        "QA: %s — %d issue(s), %d warning(s), %d revision(s)",
         "passed" if result.passed else "FAILED",
         len(result.issues), len(result.warnings), len(result.revisions_applied),
     )

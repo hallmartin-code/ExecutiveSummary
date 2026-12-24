@@ -534,6 +534,7 @@ class LayoutEngine:
 
         if summary.tagline:
             tag_size = max(6.5, typ.tagline_size * state.font_scale)
+            sy -= name_size * 0.22   # clear the name's descenders
             for line in wrap_text(summary.tagline, typ.body_font, tag_size, side_w)[:3]:
                 sy -= tag_size * 1.2
                 page.lines.append(TextLine(line, typ.body_font, tag_size, col.muted, left, sy))

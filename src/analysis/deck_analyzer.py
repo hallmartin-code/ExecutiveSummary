@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..ai.base import AIStepError
 from ..config import PipelineConfig
 from ..ingestion.document import DeckDocument, SlideContent
 from ..ingestion.slide_renderer import ocr_image, render_slides
@@ -422,6 +423,33 @@ def _mk_fact(value: str, slides: list[int], confidence: float = 0.75) -> Fact:
     )
 
 
+# A market size carries a scale ("$1.3B") or is written out in full
+# ("$1,300,000,000"). A bare "$4.25" beside a TAM label is a unit price.
+_MARKET_MONEY = (
+    r"\$\s?\d[\d,.]*\s?(?:[KMBT]\b|thousand\b|million\b|billion\b|trillion\b)"
+    r"|\$\s?\d{1,3}(?:,\d{3}){2,}"
+)
+
+
+def _find_market_size(text: str, label: str) -> str | None:
+    """Read the figure for a TAM/SAM/SOM label, or None if it is unclear."""
+    match = re.search(rf"\b{label}\b[^\n]{{0,60}}?({_MARKET_MONEY})", text, re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+
+    # Card layout: the figure sits alone on the line above its label.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for i in range(1, len(lines)):
+        if not re.match(rf"{label}\b", lines[i], re.IGNORECASE):
+            continue
+        figure = re.fullmatch(rf"({_MARKET_MONEY})(?:\s+[A-Za-z]+)?", lines[i - 1], re.IGNORECASE)
+        # "TAM / $1B / SAM": the figure belongs to the label above it, not below.
+        owned_above = i >= 2 and re.fullmatch(r"(?:tam|sam|som):?", lines[i - 2], re.IGNORECASE)
+        if figure and not owned_above:
+            return figure.group(1).strip()
+    return None
+
+
 def heuristic_structure(deck: DeckDocument, data: InvestorData) -> int:
     """Populate the schema without an LLM, using slide topics and metric context.
 
@@ -479,11 +507,9 @@ def heuristic_structure(deck: DeckDocument, data: InvestorData) -> int:
         for label, field in (("tam", "tam"), ("sam", "sam"), ("som", "som")):
             if getattr(data.market, field).present:
                 continue
-            match = re.search(
-                rf"\b{label}\b[^\n]{{0,60}}?(\$\s?\d[\d,.]*\s?[KMB]?)", text, re.IGNORECASE
-            )
-            if match:
-                setattr(data.market, field, _mk_fact(match.group(1).strip(), [slide.slide], 0.8))
+            size = _find_market_size(text, label)
+            if size:
+                setattr(data.market, field, _mk_fact(size, [slide.slide], 0.8))
                 accepted += 1
 
     # Fundraising amount from "raising $X" phrasing anywhere in the deck.
@@ -580,8 +606,14 @@ def analyze_deck(
             structured = provider.structure_investor_data(payload)
             accepted = apply_ai_structure(data, structured, ledger, deck.slide_count)
             log.info("AI structuring accepted %d grounded facts", accepted)
+        except AIStepError:
+            raise
         except Exception as exc:
-            log.warning("AI structuring failed (%s); falling back to heuristics", exc)
+            log.exception("AI structuring failed")
+            raise AIStepError("Claude's reply could not be processed.") from exc
+        # No heuristic stand-in: that is how an unusable page once went out.
+        if not accepted:
+            raise AIStepError("Claude found no facts that could be matched to the deck.")
 
     if accepted < 8:
         if accepted:

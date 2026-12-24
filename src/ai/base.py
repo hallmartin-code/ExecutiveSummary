@@ -16,6 +16,14 @@ from ..utils.logging import get_logger
 log = get_logger("ai")
 
 
+class AIStepError(RuntimeError):
+    """A required AI step failed, so no one-pager should be produced.
+
+    The message is shown to the person running the app, so it is written in plain
+    language and never carries raw API output.
+    """
+
+
 class AIProvider(abc.ABC):
     """Interface implemented by every AI backend."""
 

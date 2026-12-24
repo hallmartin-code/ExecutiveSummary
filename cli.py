@@ -11,6 +11,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from src.ai.base import AIStepError
 from src.config import AVAILABLE_MODELS, DEFAULT_MODEL, INPUT_DIR, OUTPUT_DIR, PipelineConfig
 from src.pipeline import generate_executive_summary
 from src.utils.files import InputValidationError
@@ -104,11 +105,6 @@ def main(argv: list[str] | None = None) -> int:
         if out.parent != Path("."):
             config.output_dir = out.parent
 
-    if config.use_ai and not config.api_key:
-        log.warning(
-            "ANTHROPIC_API_KEY is not set. Running in deterministic mode "
-            "(pass --no-ai to silence this warning)."
-        )
     if config.external_research:
         log.warning(
             "External research is ENABLED. Output may contain information not "
@@ -120,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     except InputValidationError as exc:
         log.error("Input rejected: %s", exc)
         return 2
+    except AIStepError as exc:
+        log.error("AI step failed, no one-pager created: %s (--no-ai runs without Claude.)", exc)
+        return 1
     except Exception as exc:
         log.error("Generation failed: %s", exc)
         if args.verbose:
@@ -140,13 +139,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Derived metrics:   {len(result.derived_metrics)}")
     print(f"  Metric callouts:   {len(result.summary.metrics) if result.summary else 0}")
     print(f"  Not provided:      {len(result.missing_information)}")
+    print(f"  Result:            {result.outcome.upper()}")
     if result.validation:
         status = "PASSED" if result.validation.passed else "FAILED"
-        print(f"  PDF validation:    {status} ({result.validation.page_count} page)")
+        print(f"  Layout check:      {status} ({result.validation.page_count} page)")
         for issue in result.validation.issues:
             print(f"      [{issue.severity}] {issue.check}: {issue.detail}")
     if result.qa:
-        print(f"  QA:                {'passed' if result.qa.passed else 'FAILED'}")
+        print(f"  Content check:     {'PASSED' if result.qa.passed else 'FAILED'}")
         for warning in result.qa.warnings[:5]:
             print(f"      [warning] {warning}")
     for warning in result.warnings:

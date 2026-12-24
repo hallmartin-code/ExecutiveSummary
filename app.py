@@ -14,6 +14,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from src.ai.base import AIStepError  # noqa: E402
 from src.config import (  # noqa: E402
     ALLOW_USER_API_KEY,
     APP_PASSWORD,
@@ -24,6 +25,8 @@ from src.config import (  # noqa: E402
     MAX_UPLOAD_BYTES,
     OUTPUT_DIR,
     REQUIRE_USER_API_KEY,
+    SAMPLE_DECK,
+    SHOW_TECHNICAL_SETTINGS,
     PipelineConfig,
     _env_flag,
     notifications_enabled,
@@ -113,62 +116,74 @@ with st.sidebar:
         help="Lists investor-material fields the deck does not cover.",
     )
 
-    st.markdown("### Structure")
-    structure_mode = st.radio(
-        "Source",
-        ["TEN Capital template", "Upload a reference"],
-        label_visibility="collapsed",
-        help=(
-            "The built-in template is the canonical one-page structure. A reference "
-            "document supplies layout only — never facts."
-        ),
-    )
+    # What a client gets. The controls below replace these where they are shown.
     reference_file = None
-    if structure_mode == "Upload a reference":
-        reference_file = st.file_uploader(
-            "Reference (.docx or .pdf)", type=["docx", "pdf"], key="reference"
+    use_ai, model = True, DEFAULT_MODEL
+    use_vision, vision_budget = True, 14
+    external_research = False
+    min_font, allow_multipage, verbose = 8.5, False, False
+
+    if SHOW_TECHNICAL_SETTINGS:
+        st.markdown("### Structure")
+        structure_mode = st.radio(
+            "Source",
+            ["TEN Capital template", "Upload a reference"],
+            label_visibility="collapsed",
+            help=(
+                "The built-in template is the canonical one-page structure. A reference "
+                "document supplies layout only — never facts."
+            ),
         )
+        if structure_mode == "Upload a reference":
+            reference_file = st.file_uploader(
+                "Reference (.docx or .pdf)", type=["docx", "pdf"], key="reference"
+            )
 
-    st.markdown("### Analysis")
-    use_ai = st.checkbox("Claude analysis", value=True)
-    model = st.selectbox(
-        "Model", AVAILABLE_MODELS, index=AVAILABLE_MODELS.index(DEFAULT_MODEL),
-        disabled=not use_ai,
-    )
-    use_vision = st.checkbox(
-        "Read charts and diagrams", value=True, disabled=not use_ai,
-        help="Sends visually dense slides to the model so chart content is not lost.",
-    )
-    vision_budget = st.slider(
-        "Slides sent to vision", 0, 30, 14, disabled=not (use_ai and use_vision)
-    )
-    external_research = st.checkbox(
-        "External research", value=False,
-        help="Off by default. When off, the deck is the only source of facts.",
-    )
-    if external_research:
-        st.warning("Output may include information not from the deck.")
+        st.markdown("### Analysis")
+        use_ai = st.checkbox("Claude analysis", value=True)
+        model = st.selectbox(
+            "Model", AVAILABLE_MODELS, index=AVAILABLE_MODELS.index(DEFAULT_MODEL),
+            disabled=not use_ai,
+        )
+        use_vision = st.checkbox(
+            "Read charts and diagrams", value=True, disabled=not use_ai,
+            help="Sends visually dense slides to the model so chart content is not lost.",
+        )
+        vision_budget = st.slider(
+            "Slides sent to vision", 0, 30, 14, disabled=not (use_ai and use_vision)
+        )
+        external_research = st.checkbox(
+            "External research", value=False,
+            help="Off by default. When off, the deck is the only source of facts.",
+        )
+        if external_research:
+            st.warning("Output may include information not from the deck.")
 
-    st.markdown("### API key")
     user_api_key = ""
-    if ALLOW_USER_API_KEY or REQUIRE_USER_API_KEY:
+    show_key_field = ALLOW_USER_API_KEY or REQUIRE_USER_API_KEY
+    if show_key_field or SHOW_TECHNICAL_SETTINGS:
+        st.markdown("### API key")
+    if show_key_field:
         user_api_key = st.text_input(
             "Anthropic key", type="password", placeholder="sk-ant-…",
             label_visibility="collapsed",
             help="Used for this run only. Never stored, logged, or written to output.",
         )
     probe = PipelineConfig(api_key_override=user_api_key or None)
-    if probe.api_key:
+    if not (show_key_field or SHOW_TECHNICAL_SETTINGS):
+        pass  # a client can do nothing about the server key
+    elif probe.api_key:
         st.caption("✅ Claude API ready" + (" (your key)" if user_api_key else ""))
     elif REQUIRE_USER_API_KEY:
         st.caption("⚠️ Enter a key to run the full analysis")
     else:
-        st.caption("ℹ️ No key configured — deterministic mode")
+        st.caption("ℹ️ No key configured. Add one, or turn off Claude analysis.")
 
-    with st.expander("Advanced"):
-        min_font = st.slider("Minimum body font (pt)", 8.0, 11.0, 8.5, 0.5)
-        allow_multipage = st.checkbox("Allow more than one page", value=False)
-        verbose = st.checkbox("Verbose logging", value=False)
+    if SHOW_TECHNICAL_SETTINGS:
+        with st.expander("Advanced"):
+            min_font = st.slider("Minimum body font (pt)", 8.0, 11.0, 8.5, 0.5)
+            allow_multipage = st.checkbox("Allow more than one page", value=False)
+            verbose = st.checkbox("Verbose logging", value=False)
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +211,10 @@ with st.container(border=True):
     run = st.button(
         "Generate one-pager PDF", type="primary", use_container_width=True,
         disabled=deck_file is None,
+    )
+    run_sample = SAMPLE_DECK.exists() and st.button(
+        "Try it with a sample deck", use_container_width=True,
+        help="Makes a one-pager from a fictional company's deck.",
     )
 
     # The disclosure states exactly what leaves this server. It is generated from
@@ -227,7 +246,11 @@ status_slot = st.empty()
 # Run
 # ---------------------------------------------------------------------------
 
-if run and deck_file is not None:
+if run_sample or (run and deck_file is not None):
+    if run_sample:
+        deck_bytes, deck_name = SAMPLE_DECK.read_bytes(), SAMPLE_DECK.name
+    else:
+        deck_bytes, deck_name = deck_file.getvalue(), deck_file.name
     progress_bar = progress_slot.progress(0.0, text="Starting…")
 
     def on_progress(message: str, fraction: float) -> None:
@@ -235,7 +258,7 @@ if run and deck_file is not None:
 
     try:
         with temp_workspace("execsummary_ui_") as workdir:
-            deck_path = persist_upload(deck_file.getvalue(), deck_file.name, workdir)
+            deck_path = persist_upload(deck_bytes, deck_name, workdir)
             reference_path = (
                 persist_upload(reference_file.getvalue(), reference_file.name, workdir)
                 if reference_file is not None else None
@@ -246,7 +269,11 @@ if run and deck_file is not None:
                 deck_path=deck_path,
                 output_dir=OUTPUT_DIR,
                 output_filename=output_filename.strip() or None,
-                company_name_override=company_override.strip() or None,
+                # A name typed for a real deck must not land on the sample.
+                company_name_override=(
+                    None if run_sample else company_override.strip() or None
+                ),
+                send_notification=False if run_sample else None,
                 include_missing_notices=include_missing,
                 model=model,
                 use_ai=use_ai,
@@ -277,7 +304,25 @@ if run and deck_file is not None:
             )
 
         progress_slot.empty()
-        status_slot.success(f"Generated in {result.elapsed_seconds}s")
+        if result.outcome == "Fail":
+            problems = [i.detail for i in result.validation.critical] if result.validation else []
+            if result.qa and not result.qa.passed:
+                problems.append("The content check found a problem.")
+            status_slot.error(
+                "This one-pager failed its final check, so the PDF download is turned off. "
+                + " ".join(problems)
+            )
+        elif not use_ai:
+            status_slot.warning(
+                "Generated without Claude. This is a rough draft: check it before sharing."
+            )
+        elif result.ai_warnings:
+            status_slot.warning(
+                "Generated, but some AI steps failed. Check the page before sharing. "
+                + " ".join(result.ai_warnings)
+            )
+        else:
+            status_slot.success(f"Generated in {result.elapsed_seconds}s")
 
         # -- headline ---------------------------------------------------------
         with st.container(border=True):
@@ -296,32 +341,36 @@ if run and deck_file is not None:
                 result.investor_data.present_fact_count() if result.investor_data else 0,
             )
             c3.metric("Derived", len(result.derived_metrics))
-            c4.metric(
-                "Validation",
-                "Pass" if (result.validation and result.validation.passed) else "Fail",
-            )
+            c4.metric("Final check", result.outcome)
 
             section_label("Download")
-            d1, d2, d3 = st.columns(3)
+            if SHOW_TECHNICAL_SETTINGS:
+                d1, d2, d3 = st.columns(3)
+            else:
+                d1 = st.container()
             stem = result.pdf_path.stem if result.pdf_path else "executive_summary"
             d1.download_button(
                 "One-pager PDF", data=pdf_bytes, file_name=f"{stem}.pdf",
                 mime="application/pdf", use_container_width=True,
-                disabled=not pdf_bytes, type="primary",
+                disabled=not pdf_bytes or result.outcome == "Fail", type="primary",
             )
-            d2.download_button(
-                "Extracted JSON", data=extracted_bytes,
-                file_name=f"{stem}_extracted_data.json", mime="application/json",
-                use_container_width=True, disabled=not extracted_bytes,
-            )
-            d3.download_button(
-                "Analysis JSON", data=analysis_bytes,
-                file_name=f"{stem}_analysis.json", mime="application/json",
-                use_container_width=True, disabled=not analysis_bytes,
-            )
+            if SHOW_TECHNICAL_SETTINGS:
+                d2.download_button(
+                    "Extracted JSON", data=extracted_bytes,
+                    file_name=f"{stem}_extracted_data.json", mime="application/json",
+                    use_container_width=True, disabled=not extracted_bytes,
+                )
+                d3.download_button(
+                    "Analysis JSON", data=analysis_bytes,
+                    file_name=f"{stem}_analysis.json", mime="application/json",
+                    use_container_width=True, disabled=not analysis_bytes,
+                )
 
         # -- detail -----------------------------------------------------------
-        tabs = st.tabs(["Preview", "Metrics", "Gaps", "Evidence", "Diagnostics"])
+        tab_names = ["Preview", "Metrics", "Gaps", "Evidence"]
+        if SHOW_TECHNICAL_SETTINGS:
+            tab_names.append("Diagnostics")
+        tabs = st.tabs(tab_names)
 
         with tabs[0]:
             if preview_bytes:
@@ -341,7 +390,7 @@ if run and deck_file is not None:
                     use_container_width=True, hide_index=True,
                 )
             if result.derived_metrics:
-                section_label("Calculated in Python")
+                section_label("Calculated from deck figures")
                 st.dataframe(
                     [
                         {"Metric": d["metric"], "Value": d["value"],
@@ -376,31 +425,35 @@ if run and deck_file is not None:
                     ],
                     use_container_width=True, hide_index=True,
                 )
-            if result.investor_data:
+            if result.investor_data and SHOW_TECHNICAL_SETTINGS:
                 with st.expander("Full traceability record"):
                     st.json(result.investor_data.audit_records())
 
-        with tabs[4]:
-            if result.qa:
-                st.write(f"**Quality control:** {'passed' if result.qa.passed else 'failed'}")
-                if result.qa.issues:
-                    st.json(result.qa.issues)
-                for warning in result.qa.warnings:
-                    st.warning(warning)
-                for revision in result.qa.revisions_applied:
-                    st.caption(f"Revision — {revision}")
-            if result.validation:
-                st.write("**PDF validation**")
-                st.json(result.validation.model_dump(mode="json"))
-            if result.layout_stats:
-                st.write("**Layout**")
-                st.json(result.layout_stats)
-            for warning in result.warnings:
-                st.info(warning)
+        if SHOW_TECHNICAL_SETTINGS:
+            with tabs[4]:
+                if result.qa:
+                    st.write(f"**Content check:** {'passed' if result.qa.passed else 'failed'}")
+                    if result.qa.issues:
+                        st.json(result.qa.issues)
+                    for warning in result.qa.warnings:
+                        st.warning(warning)
+                    for revision in result.qa.revisions_applied:
+                        st.caption(f"Revision — {revision}")
+                if result.validation:
+                    st.write(f"**Layout check:** {'passed' if result.validation.passed else 'failed'}")
+                    st.json(result.validation.model_dump(mode="json"))
+                if result.layout_stats:
+                    st.write("**Layout**")
+                    st.json(result.layout_stats)
+                for warning in result.warnings:
+                    st.info(warning)
 
     except InputValidationError as exc:
         progress_slot.empty()
         status_slot.error(f"Input rejected: {exc}")
+    except AIStepError as exc:
+        progress_slot.empty()
+        status_slot.error(f"No one-pager was created because the AI step failed. {exc}")
     except Exception as exc:  # pragma: no cover - surfaced in the UI
         progress_slot.empty()
         status_slot.error(f"Generation failed: {type(exc).__name__}: {exc}")
@@ -418,8 +471,10 @@ elif deck_file is None:
     st.markdown(
         '<div class="tc-footer" style="margin-top:16px;text-transform:none;'
         'letter-spacing:.02em">'
-        "Structure, model and API key are in the sidebar."
-        "</div>",
+        + ("Structure, model and API key are in the sidebar."
+           if SHOW_TECHNICAL_SETTINGS
+           else "Set the company name and filename in the sidebar.")
+        + "</div>",
         unsafe_allow_html=True,
     )
 

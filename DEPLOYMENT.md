@@ -73,6 +73,7 @@ Committed configuration:
 | `APP_PASSWORD` | a long random passphrase | Strongly recommended |
 | `ALLOW_USER_API_KEY` | `true` | Optional |
 | `REQUIRE_USER_API_KEY` | `true` | Optional |
+| `SHOW_TECHNICAL_SETTINGS` | `true` | Optional — shows model and diagnostic options to every visitor |
 | `MAX_UPLOAD_MB` | `80` | Optional |
 | `RESEND_API_KEY` | `re_…` | Optional — enables result emails |
 | `NOTIFY_EMAIL_TO` | `Info@tencapital.group` | Optional |
@@ -112,12 +113,12 @@ Railway waits for `/_stcore/health` to return `200 ok` before routing traffic.
 2. Upload a pitch deck (PDF or PPTX). The reference is optional — without one the app uses
    the canonical template in `templates/`.
 3. **Generate Executive Summary**.
-4. Confirm the sidebar shows **Claude API ready**, then check the Preview tab and the three
-   download buttons.
+4. Confirm the **Final check** reads Pass, then check the Preview tab and the PDF download.
+   **Try it with a sample deck** runs the same steps on a fictional company.
 
 Expect roughly 90 seconds for a 10-slide deck and 5–6 minutes for a 30-slide deck with the
-multimodal pass on. Lower **Maximum slides sent to vision** in the sidebar to trade depth
-for speed.
+multimodal pass on. With `SHOW_TECHNICAL_SETTINGS=true`, lower
+**Slides sent to vision** in the sidebar to trade depth for speed.
 
 ---
 
@@ -183,14 +184,13 @@ Almost always the bind address. The start command must include
 `--server.address=0.0.0.0 --server.port=$PORT`. Binding localhost makes the container
 unreachable from Railway's proxy. `tests/test_deployment.py` asserts both flags.
 
-**"No API key configured — deterministic mode only"**
+**"No usable Anthropic API key is configured"**
 `ANTHROPIC_API_KEY` is unset or misspelled in the Variables tab. It must be in the same
 service as the app, and saving it triggers a redeploy — wait for that to finish.
 
 **Runs start then fail partway**
 Usually Anthropic credit exhaustion or rate limiting. The provider retries transient errors
-with backoff, then falls back to deterministic composition, so you still get a PDF. Check
-deploy logs for `AI call failed`.
+with backoff, then the run stops with an error and no PDF is produced. Check deploy logs for `AI call failed`.
 
 **"File too large"**
 Raise `MAX_UPLOAD_MB` *and* `maxUploadSize` in `.streamlit/config.toml` — the lower of the

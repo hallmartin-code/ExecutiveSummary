@@ -42,6 +42,8 @@ def _env_int(name: str, default: int) -> int:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 INPUT_DIR = PROJECT_ROOT / "input"
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
+# A fictional company, safe to show to anyone.
+SAMPLE_DECK = PROJECT_ROOT / "assets" / "sample_deck.pdf"
 
 # ---------------------------------------------------------------------------
 # Deployment
@@ -69,6 +71,12 @@ APP_PASSWORD = os.environ.get("APP_PASSWORD") or None
 
 # Let a visitor supply their own Anthropic key instead of spending the deployment's.
 ALLOW_USER_API_KEY = _env_flag("ALLOW_USER_API_KEY", default=False)
+
+# Model choice, analysis options, diagnostics and audit files. Clients should not see
+# these, so they are hidden on a managed deployment unless this is set.
+SHOW_TECHNICAL_SETTINGS = _env_flag(
+    "SHOW_TECHNICAL_SETTINGS", default=not IS_MANAGED_DEPLOYMENT
+)
 
 # Hide the server-side key entirely and require each visitor to bring one.
 REQUIRE_USER_API_KEY = _env_flag("REQUIRE_USER_API_KEY", default=False)
@@ -129,11 +137,13 @@ MAGIC_PREFIXES = {
 # Model defaults
 # ---------------------------------------------------------------------------
 
-DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
+# claude-sonnet-4-5-20250929 was retired on 2026-11-30.
+DEFAULT_MODEL = "claude-sonnet-5-6"
 
 AVAILABLE_MODELS = [
-    "claude-sonnet-4-5-20250929",
-    "claude-opus-4-1-20250805",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",  # claude-opus-4-1-20250805 was retired in August 2026
     "claude-haiku-4-5-20251001",
 ]
 
